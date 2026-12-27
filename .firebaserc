@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "default": "alpine-odyssey-z3skh",
+    "production": "alpine-odyssey-z3skh"
+  }
+}

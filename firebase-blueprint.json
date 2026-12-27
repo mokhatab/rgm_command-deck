@@ -1,0 +1,471 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Authenticated user display preferences (non-PII).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 1024 },
+        "preferredLocale": { "type": "string", "enum": ["en", "ar"] },
+        "preferredCurrency": { "type": "string", "enum": ["EGP", "USD", "EUR"] },
+        "activeTenantId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["uid", "displayName", "preferredLocale", "preferredCurrency", "updatedAt"]
+    },
+    "Tenant": {
+      "title": "Tenant / Hotel Group",
+      "description": "Top-level multi-tenant hospitality group.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "nameEn": { "type": "string", "maxLength": 160 },
+        "nameAr": { "type": "string", "maxLength": 160 },
+        "baseCurrency": { "type": "string", "enum": ["EGP", "USD", "EUR"] },
+        "webhookSigningKeyHint": { "type": "string", "maxLength": 64 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "memberUids": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "nameEn", "nameAr", "baseCurrency", "ownerUid", "memberUids", "createdAt"]
+    },
+    "Property": {
+      "title": "Hotel Property",
+      "description": "Individual hotel property under a tenant.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "tenantId": { "type": "string", "maxLength": 128 },
+        "code": { "type": "string", "maxLength": 32 },
+        "nameEn": { "type": "string", "maxLength": 160 },
+        "nameAr": { "type": "string", "maxLength": 160 },
+        "cityEn": { "type": "string", "maxLength": 100 },
+        "cityAr": { "type": "string", "maxLength": 100 },
+        "totalRooms": { "type": "number" },
+        "occupiedRooms": { "type": "number" },
+        "baseCurrency": { "type": "string", "enum": ["EGP", "USD", "EUR"] },
+        "variableCostPerRoomMinor": { "type": "number" },
+        "barDefaultMinor": { "type": "number" },
+        "minFbFloorMinor": { "type": "number" },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "memberUids": { "type": "array", "items": { "type": "string" } },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "tenantId", "code", "nameEn", "nameAr", "totalRooms", "baseCurrency", "variableCostPerRoomMinor", "barDefaultMinor", "ownerUid", "memberUids"]
+    },
+    "Membership": {
+      "title": "Tenant RBAC Membership",
+      "description": "Role-based access control scoped per tenant and properties.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "tenantId": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["REGIONAL_GM", "HOTEL_GM", "SALES_MANAGER", "MARKETING_USER"] },
+        "propertyIds": { "type": "array", "items": { "type": "string" } },
+        "mfaEnrolled": { "type": "boolean" },
+        "lastMfaVerifiedAt": { "type": "string", "maxLength": 64 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "memberUids": { "type": "array", "items": { "type": "string" } },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "tenantId", "uid", "role", "mfaEnrolled", "ownerUid", "memberUids"]
+    },
+    "FxRate": {
+      "title": "FX Snapshot Rate",
+      "description": "Fixed-precision micro FX conversion rate separating operational performance from FX variance.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "tenantId": { "type": "string", "maxLength": 128 },
+        "baseCurrency": { "type": "string", "enum": ["EGP", "USD", "EUR"] },
+        "quoteCurrency": { "type": "string", "enum": ["EGP", "USD", "EUR"] },
+        "rateMicros": { "type": "number" },
+        "effectiveDate": { "type": "string", "maxLength": 32 },
+        "source": { "type": "string", "maxLength": 64 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "memberUids": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["id", "tenantId", "baseCurrency", "quoteCurrency", "rateMicros", "effectiveDate", "ownerUid", "memberUids"]
+    },
+    "Channel": {
+      "title": "Distribution / Marketing Channel",
+      "description": "Booking or marketing channel subject to RGM-only barring governance.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "tenantId": { "type": "string", "maxLength": 128 },
+        "propertyId": { "type": "string", "maxLength": 128 },
+        "code": { "type": "string", "maxLength": 64 },
+        "nameEn": { "type": "string", "maxLength": 120 },
+        "nameAr": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "enum": ["DIRECT", "OTA", "B2B", "CORPORATE", "SOCIAL", "LEISURE"] },
+        "commissionBps": { "type": "number" },
+        "paymentFeeBps": { "type": "number" },
+        "acqCostCapBps": { "type": "number" },
+        "status": { "type": "string", "enum": ["OPEN", "RESTRICTED", "BARRED"] },
+        "restrictionExpiresAt": { "type": "string", "maxLength": 64 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "memberUids": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["id", "tenantId", "propertyId", "code", "nameEn", "nameAr", "category", "commissionBps", "paymentFeeBps", "status", "ownerUid", "memberUids"]
+    },
+    "Pipeline": {
+      "title": "Commercial Pipeline",
+      "description": "Revenue pipeline selling standard or special rates on a property.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "tenantId": { "type": "string", "maxLength": 128 },
+        "propertyId": { "type": "string", "maxLength": 128 },
+        "channelId": { "type": "string", "maxLength": 128 },
+        "code": { "type": "string", "maxLength": 64 },
+        "nameEn": { "type": "string", "maxLength": 140 },
+        "nameAr": { "type": "string", "maxLength": 140 },
+        "marketSegment": { "type": "string", "maxLength": 64 },
+        "currency": { "type": "string", "enum": ["EGP", "USD", "EUR"] },
+        "avgRoomRevMinor": { "type": "number" },
+        "avgFbRevMinor": { "type": "number" },
+        "campaignCostMinor": { "type": "number" },
+        "isSpecialRatePipeline": { "type": "boolean" },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "memberUids": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["id", "tenantId", "propertyId", "channelId", "code", "nameEn", "nameAr", "marketSegment", "currency", "isSpecialRatePipeline", "ownerUid", "memberUids"]
+    },
+    "RatePlan": {
+      "title": "Fenced Rate Plan",
+      "description": "Standard or Special Rate plan with mandatory commercial rate fences.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "tenantId": { "type": "string", "maxLength": 128 },
+        "propertyId": { "type": "string", "maxLength": 128 },
+        "pipelineId": { "type": "string", "maxLength": 128 },
+        "code": { "type": "string", "maxLength": 64 },
+        "nameEn": { "type": "string", "maxLength": 140 },
+        "nameAr": { "type": "string", "maxLength": 140 },
+        "currency": { "type": "string", "enum": ["EGP", "USD", "EUR"] },
+        "barReferenceMinor": { "type": "number" },
+        "proposedRateMinor": { "type": "number" },
+        "allowedVarianceBps": { "type": "number" },
+        "isSpecialRate": { "type": "boolean" },
+        "fences": { "type": "object" },
+        "status": { "type": "string", "enum": ["ACTIVE", "QUARANTINED", "RELEASED"] },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "memberUids": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["id", "tenantId", "propertyId", "pipelineId", "code", "currency", "barReferenceMinor", "proposedRateMinor", "isSpecialRate", "fences", "status", "ownerUid", "memberUids"]
+    },
+    "ConflictCase": {
+      "title": "Special-Rate Conflict Case",
+      "description": "Deterministic fence breach or displacement loss conflict case.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "tenantId": { "type": "string", "maxLength": 128 },
+        "propertyId": { "type": "string", "maxLength": 128 },
+        "ratePlanId": { "type": "string", "maxLength": 128 },
+        "proposedPipelineId": { "type": "string", "maxLength": 128 },
+        "competingPipelineId": { "type": "string", "maxLength": 128 },
+        "currency": { "type": "string", "enum": ["EGP", "USD", "EUR"] },
+        "status": { "type": "string", "enum": ["OPEN", "BLOCKED_PROFIT", "ESCALATED_RGM", "APPROVED_OVERRIDE", "REJECTED"] },
+        "fenceViolations": { "type": "array", "items": { "type": "string" } },
+        "mathSnapshot": { "type": "object" },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "memberUids": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["id", "tenantId", "propertyId", "proposedPipelineId", "competingPipelineId", "currency", "status", "fenceViolations", "mathSnapshot", "createdAt", "ownerUid", "memberUids"]
+    },
+    "ChannelRestrictionRequest": {
+      "title": "Channel Restriction Request",
+      "description": "RGM-gated channel pause, cap, or barring request.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "tenantId": { "type": "string", "maxLength": 128 },
+        "propertyId": { "type": "string", "maxLength": 128 },
+        "channelId": { "type": "string", "maxLength": 128 },
+        "conflictId": { "type": "string", "maxLength": 128 },
+        "action": { "type": "string", "enum": ["PAUSE", "CAP", "BAR"] },
+        "reasonCode": { "type": "string", "maxLength": 80 },
+        "reasonNote": { "type": "string", "maxLength": 1000 },
+        "currency": { "type": "string", "enum": ["EGP", "USD", "EUR"] },
+        "projectedProfitDeltaMinor": { "type": "number" },
+        "expiresAt": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["PENDING_RGM", "APPROVED", "REJECTED", "EXPIRED"] },
+        "requestedByUid": { "type": "string", "maxLength": 128 },
+        "requestedByRole": { "type": "string", "maxLength": 40 },
+        "decidedByRgmUid": { "type": "string", "maxLength": 128 },
+        "decidedAt": { "type": "string", "maxLength": 64 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "memberUids": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["id", "tenantId", "propertyId", "channelId", "action", "reasonCode", "currency", "projectedProfitDeltaMinor", "expiresAt", "status", "requestedByUid", "ownerUid", "memberUids"]
+    },
+    "MarketPlaybook": {
+      "title": "Market Expansion Playbook",
+      "description": "One of the 5 automated market-expansion state-machine playbooks.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "tenantId": { "type": "string", "maxLength": 128 },
+        "playbookKey": { "type": "string", "enum": ["GULF_EU_LEISURE", "EGYPT_CORP_MICE", "WEDDINGS_SOCIAL", "LONG_STAY", "B2B_TRAVEL_AGENCIES"] },
+        "nameEn": { "type": "string", "maxLength": 140 },
+        "nameAr": { "type": "string", "maxLength": 140 },
+        "triggerConditionEn": { "type": "string", "maxLength": 300 },
+        "triggerConditionAr": { "type": "string", "maxLength": 300 },
+        "guardrailEn": { "type": "string", "maxLength": 300 },
+        "guardrailAr": { "type": "string", "maxLength": 300 },
+        "acqCostCapBps": { "type": "number" },
+        "enabled": { "type": "boolean" },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "memberUids": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["id", "tenantId", "playbookKey", "nameEn", "nameAr", "enabled", "ownerUid", "memberUids"]
+    },
+    "WorkflowRun": {
+      "title": "Playbook Workflow Run",
+      "description": "Idempotent workflow run state machine record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "tenantId": { "type": "string", "maxLength": 128 },
+        "propertyId": { "type": "string", "maxLength": 128 },
+        "playbookId": { "type": "string", "maxLength": 128 },
+        "playbookKey": { "type": "string", "maxLength": 64 },
+        "idempotencyKey": { "type": "string", "maxLength": 160 },
+        "state": { "type": "string", "enum": ["QUEUED", "RUNNING", "PAUSED_GUARDRAIL", "ESCALATED_RGM", "COMPLETED", "FAILED"] },
+        "outboxStatus": { "type": "string", "enum": ["PENDING", "DISPATCHED", "HELD_BY_GUARDRAIL"] },
+        "startedAt": { "type": "string", "maxLength": 64 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "memberUids": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["id", "tenantId", "propertyId", "playbookId", "playbookKey", "idempotencyKey", "state", "outboxStatus", "startedAt", "ownerUid", "memberUids"]
+    },
+    "WorkflowStepLog": {
+      "title": "Workflow Step Log",
+      "description": "Immutable step execution log for workflow runs.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "tenantId": { "type": "string", "maxLength": 128 },
+        "runId": { "type": "string", "maxLength": 128 },
+        "stepIndex": { "type": "number" },
+        "stepKey": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["SUCCEEDED", "BLOCKED", "ESCALATED"] },
+        "detailEn": { "type": "string", "maxLength": 500 },
+        "detailAr": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "memberUids": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["id", "tenantId", "runId", "stepIndex", "stepKey", "status", "detailEn", "detailAr", "createdAt", "ownerUid", "memberUids"]
+    },
+    "LeadAccount": {
+      "title": "Lead / Commercial Account",
+      "description": "Lead or corporate/agency account with provenance and dedupe flags.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "tenantId": { "type": "string", "maxLength": 128 },
+        "propertyId": { "type": "string", "maxLength": 128 },
+        "marketSegment": { "type": "string", "maxLength": 64 },
+        "source": { "type": "string", "maxLength": 64 },
+        "importBatchId": { "type": "string", "maxLength": 128 },
+        "accountName": { "type": "string", "maxLength": 160 },
+        "commercialIdOrDomain": { "type": "string", "maxLength": 160 },
+        "dedupeStatus": { "type": "string", "enum": ["UNIQUE", "MERGED_DUPLICATE"] },
+        "slaDueAt": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "memberUids": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["id", "tenantId", "propertyId", "marketSegment", "source", "accountName", "commercialIdOrDomain", "dedupeStatus", "createdAt", "ownerUid", "memberUids"]
+    },
+    "ImportBatch": {
+      "title": "CSV/Excel Import Batch",
+      "description": "Idempotent batch import metadata.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "tenantId": { "type": "string", "maxLength": 128 },
+        "propertyId": { "type": "string", "maxLength": 128 },
+        "importType": { "type": "string", "enum": ["bookings", "pnl", "leads", "rate_sheets"] },
+        "idempotencyKey": { "type": "string", "maxLength": 160 },
+        "fileName": { "type": "string", "maxLength": 200 },
+        "totalRows": { "type": "number" },
+        "acceptedRows": { "type": "number" },
+        "quarantinedRows": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "memberUids": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["id", "tenantId", "propertyId", "importType", "idempotencyKey", "totalRows", "acceptedRows", "quarantinedRows", "createdAt", "ownerUid", "memberUids"]
+    },
+    "ImportQuarantineRow": {
+      "title": "Import Quarantine Row",
+      "description": "Recoverable rejected row from CSV/Excel import.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "tenantId": { "type": "string", "maxLength": 128 },
+        "batchId": { "type": "string", "maxLength": 128 },
+        "propertyId": { "type": "string", "maxLength": 128 },
+        "importType": { "type": "string", "enum": ["bookings", "pnl", "leads", "rate_sheets"] },
+        "rowNumber": { "type": "number" },
+        "reasonCode": { "type": "string", "maxLength": 80 },
+        "reasonDetail": { "type": "string", "maxLength": 400 },
+        "resolutionStatus": { "type": "string", "enum": ["QUARANTINED", "REPROCESSED", "DISMISSED"] },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "memberUids": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["id", "tenantId", "batchId", "propertyId", "importType", "rowNumber", "reasonCode", "resolutionStatus", "ownerUid", "memberUids"]
+    },
+    "AuditLog": {
+      "title": "Immutable Audit Log",
+      "description": "Append-only governance and override audit ledger.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "tenantId": { "type": "string", "maxLength": 128 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorRole": { "type": "string", "maxLength": 40 },
+        "actionType": { "type": "string", "maxLength": 80 },
+        "entityType": { "type": "string", "maxLength": 64 },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "summaryEn": { "type": "string", "maxLength": 500 },
+        "summaryAr": { "type": "string", "maxLength": 500 },
+        "mfaVerified": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "memberUids": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["id", "tenantId", "actorUid", "actorRole", "actionType", "entityType", "entityId", "summaryEn", "summaryAr", "mfaVerified", "createdAt", "ownerUid", "memberUids"]
+    },
+    "MfaEnrollment": {
+      "title": "Server-Only MFA Enrollment",
+      "description": "TOTP secret and verification state kept inaccessible to browser clients.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "secretBase32": { "type": "string", "maxLength": 128 },
+        "verified": { "type": "boolean" },
+        "lastVerifiedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["uid", "secretBase32", "verified"]
+    },
+    "WebhookReceipt": {
+      "title": "Server-Only Inbound Webhook Receipt",
+      "description": "Replay-protection nonce & HMAC verification ledger kept inaccessible to browser clients.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "tenantId": { "type": "string", "maxLength": 128 },
+        "source": { "type": "string", "maxLength": 64 },
+        "nonce": { "type": "string", "maxLength": 128 },
+        "receivedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "tenantId", "source", "nonce", "receivedAt"]
+    },
+    "WebhookSecret": {
+      "title": "Server-Only Tenant HMAC Secret",
+      "description": "HMAC-SHA256 signing secret kept inaccessible to browser clients.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 128 },
+        "secretHex": { "type": "string", "maxLength": 128 },
+        "rotatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["tenantId", "secretHex", "rotatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "User UI localization and active tenant preferences."
+    },
+    "/tenants/{tenantId}": {
+      "schema": "Tenant",
+      "description": "Multi-tenant Hotel Groups."
+    },
+    "/properties/{propertyId}": {
+      "schema": "Property",
+      "description": "Hotels scoped under tenants."
+    },
+    "/memberships/{membershipId}": {
+      "schema": "Membership",
+      "description": "RBAC role assignments scoped per tenant."
+    },
+    "/fx_rates/{fxRateId}": {
+      "schema": "FxRate",
+      "description": "FX snapshot rates in fixed-precision micros."
+    },
+    "/channels/{channelId}": {
+      "schema": "Channel",
+      "description": "Marketing and distribution channels per property."
+    },
+    "/pipelines/{pipelineId}": {
+      "schema": "Pipeline",
+      "description": "Commercial revenue pipelines."
+    },
+    "/rate_plans/{ratePlanId}": {
+      "schema": "RatePlan",
+      "description": "Standard and fenced special rate plans."
+    },
+    "/conflict_cases/{conflictId}": {
+      "schema": "ConflictCase",
+      "description": "Special-rate fence and displacement conflict cases."
+    },
+    "/channel_restriction_requests/{requestId}": {
+      "schema": "ChannelRestrictionRequest",
+      "description": "RGM-gated channel restriction requests."
+    },
+    "/market_playbooks/{playbookId}": {
+      "schema": "MarketPlaybook",
+      "description": "Automated market-expansion playbooks."
+    },
+    "/workflow_runs/{runId}": {
+      "schema": "WorkflowRun",
+      "description": "Idempotent workflow state-machine runs."
+    },
+    "/workflow_step_logs/{stepLogId}": {
+      "schema": "WorkflowStepLog",
+      "description": "Step logs for workflow runs."
+    },
+    "/leads_accounts/{leadId}": {
+      "schema": "LeadAccount",
+      "description": "Commercial leads and corporate/agency accounts."
+    },
+    "/import_batches/{batchId}": {
+      "schema": "ImportBatch",
+      "description": "CSV/Excel import batches."
+    },
+    "/import_quarantine_rows/{rowId}": {
+      "schema": "ImportQuarantineRow",
+      "description": "Quarantined import rows awaiting resolution."
+    },
+    "/audit_logs/{auditId}": {
+      "schema": "AuditLog",
+      "description": "Immutable append-only audit trail."
+    },
+    "/mfa_enrollments/{userId}": {
+      "schema": "MfaEnrollment",
+      "description": "Server-only TOTP MFA secrets and verification timestamps."
+    },
+    "/webhook_receipts/{receiptId}": {
+      "schema": "WebhookReceipt",
+      "description": "Server-only webhook replay protection receipts."
+    },
+    "/webhook_secrets/{tenantId}": {
+      "schema": "WebhookSecret",
+      "description": "Server-only tenant HMAC signing secrets."
+    }
+  }
+}
