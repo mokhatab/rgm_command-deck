@@ -26,7 +26,15 @@ export function loadFirebaseConfig(): FirebaseAppletConfig {
   return cachedConfig;
 }
 
+let cachedAdmin: {
+  app: ReturnType<typeof initializeApp>;
+  auth: ReturnType<typeof getAuth>;
+  firestore: DbAdapter;
+  config: FirebaseAppletConfig;
+} | null = null;
+
 export function getFirebaseAdmin() {
+  if (cachedAdmin) return cachedAdmin;
   const cfg = loadFirebaseConfig();
   const app = getApps().length
     ? getApp()
@@ -35,6 +43,13 @@ export function getFirebaseAdmin() {
         projectId: cfg.projectId,
       });
   const auth = getAuth(app);
-  const firestore = getFirestore(app, cfg.firestoreDatabaseId);
-  return { app, auth, firestore: firestore as unknown as DbAdapter, config: cfg };
+  const rawFirestore = getFirestore(app, cfg.firestoreDatabaseId);
+  rawFirestore.settings({ ignoreUndefinedProperties: true });
+  cachedAdmin = {
+    app,
+    auth,
+    firestore: rawFirestore as unknown as DbAdapter,
+    config: cfg,
+  };
+  return cachedAdmin;
 }

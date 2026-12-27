@@ -369,6 +369,8 @@ export async function authenticateAndSaveMailConfig(
     });
   }
 
+  const resolvedLastVerifiedAt = smtpOk && imapOk ? now : currentCfg.lastVerifiedAt;
+  const resolvedLastSyncAt = imapOk ? now : currentCfg.lastSyncAt;
   const nextCfg: MailSyncConfigPublic = {
     id: tenant.id,
     tenantId: tenant.id,
@@ -384,11 +386,11 @@ export async function authenticateAndSaveMailConfig(
     authUsername: input.authUsername.trim(),
     hasSavedCredentials: Boolean(resolvedPassword || currentCfg.hasSavedCredentials),
     authStatus: nextAuthStatus,
-    lastVerifiedAt: smtpOk && imapOk ? now : currentCfg.lastVerifiedAt,
-    lastSyncAt: imapOk ? now : currentCfg.lastSyncAt,
-    lastImapMessagesCount: totalMessages,
-    lastImapUnseenCount: unseenMessages,
-    lastError,
+    ...(resolvedLastVerifiedAt !== undefined ? { lastVerifiedAt: resolvedLastVerifiedAt } : {}),
+    ...(resolvedLastSyncAt !== undefined ? { lastSyncAt: resolvedLastSyncAt } : {}),
+    ...(totalMessages !== undefined ? { lastImapMessagesCount: totalMessages } : {}),
+    ...(unseenMessages !== undefined ? { lastImapUnseenCount: unseenMessages } : {}),
+    ...(lastError !== undefined ? { lastError } : {}),
     domainAutoJoinEnabled: input.domainAutoJoinEnabled,
     defaultAutoJoinPackageId: input.defaultAutoJoinPackageId,
     notifyOnAccountCreated: input.notifyOnAccountCreated,
@@ -461,8 +463,8 @@ export async function dispatchGovernanceNotification(
     subject: params.subject,
     eventType: params.eventType,
     status,
-    providerMessageId: extra.providerMessageId,
-    errorDetail: extra.errorDetail,
+    ...(extra.providerMessageId !== undefined ? { providerMessageId: extra.providerMessageId } : {}),
+    ...(extra.errorDetail !== undefined ? { errorDetail: extra.errorDetail } : {}),
     triggeredByUid: params.triggeredByUid,
     createdAt: now,
     ownerUid: tenant.ownerUid,

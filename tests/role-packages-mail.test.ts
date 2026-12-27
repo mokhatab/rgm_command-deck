@@ -102,6 +102,25 @@ describe('Super Admin Role Packages, Account Provisioning, Official Domain Auto-
       const caiPropId = wsRgm.json.properties.find((p: { code: string }) => p.code === 'CAI-NILE').id as string;
       const hrgPropId = wsRgm.json.properties.find((p: { code: string }) => p.code === 'HRG-RIV').id as string;
 
+      // 1b. Adding a member BEFORE mail auth is verified must log SKIPPED_UNCONFIGURED without undefined Firestore keys
+      const preAuthInvite = await reqJson(server, 'POST', '/api/v1/tenancy/members', {
+        token: 'token-rgm',
+        headers: { 'x-tenant-id': tenantId },
+        body: {
+          email: 'pending.marketing@retalviewgroup.com',
+          displayName: 'Pending Marketing',
+          rolePackageId: `${tenantId}_pkg_marketing_user`,
+          propertyIds: [caiPropId],
+          sendNotification: true,
+        },
+      });
+      expect(preAuthInvite.status).toBe(201);
+      expect(preAuthInvite.json.notificationLog.status).toBe('SKIPPED_UNCONFIGURED');
+      const storedLog = (
+        await db.collection<Record<string, unknown>>('mail_notifications').doc(preAuthInvite.json.notificationLog.id).get()
+      ).data()!;
+      expect(Object.prototype.hasOwnProperty.call(storedLog, 'providerMessageId')).toBe(false);
+
       // 2. Authenticate Official SMTP + IMAP Mail & Enable @retalviewgroup.com Auto-Join
       const badMailAuth = await reqJson(server, 'POST', '/api/v1/mail-sync/authenticate', {
         token: 'token-rgm',
