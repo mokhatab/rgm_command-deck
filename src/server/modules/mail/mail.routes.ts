@@ -66,6 +66,7 @@ export function createMailRouter(deps: {
         notifyOnRgmDecision: z.boolean().default(true),
         notifyOnGuardrailPause: z.boolean().default(true),
         verifyConnection: z.boolean().default(true),
+        verifyImap: z.boolean().default(true),
       });
       const data = parseBody(schema, req.body);
       const result = await authenticateAndSaveMailConfig(

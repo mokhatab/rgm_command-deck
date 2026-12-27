@@ -138,6 +138,7 @@ export interface MailSyncConfigPublic {
   authUsername: string;
   hasSavedCredentials: boolean;
   authStatus: MailAuthStatus;
+  verifyImap?: boolean;
   lastVerifiedAt?: string;
   lastSyncAt?: string;
   lastImapMessagesCount?: number;

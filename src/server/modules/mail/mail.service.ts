@@ -30,6 +30,7 @@ export interface SmtpAuthInput {
   secure: boolean;
   user: string;
   pass: string;
+  authMethod?: 'PLAIN' | 'LOGIN';
 }
 
 export interface ImapAuthInput {
@@ -53,64 +54,92 @@ const DEFAULT_OFFICIAL_DOMAIN = 'retalviewgroup.com';
 const DEFAULT_SENDER_EMAIL = 'rgm@retalviewgroup.com';
 const DEFAULT_MAIL_HOST = 'mail.retalviewgroup.com';
 
-async function defaultVerifySmtp(cfg: SmtpAuthInput): Promise<void> {
-  const transporter = nodemailer.createTransport({
+function buildNodemailerTransport(cfg: SmtpAuthInput, methodOverride?: 'PLAIN' | 'LOGIN') {
+  const effectiveSecure = cfg.port === 587 ? false : cfg.port === 465 ? true : cfg.secure;
+  const authMethod = methodOverride || cfg.authMethod;
+  return nodemailer.createTransport({
     host: cfg.host,
     port: cfg.port,
-    secure: cfg.secure,
+    secure: effectiveSecure,
+    ...(cfg.port === 587 && !effectiveSecure ? { requireTLS: true } : {}),
+    ...(authMethod ? { authMethod } : {}),
     auth: { user: cfg.user, pass: cfg.pass },
     connectionTimeout: 10_000,
     greetingTimeout: 10_000,
-    socketTimeout: 10_000,
+    socketTimeout: 12_000,
   });
-  await transporter.verify();
-  transporter.close();
+}
+
+async function defaultVerifySmtp(cfg: SmtpAuthInput): Promise<void> {
+  const first = buildNodemailerTransport(cfg, cfg.authMethod || 'PLAIN');
+  try {
+    await first.verify();
+    return;
+  } catch (err) {
+    const code = (err as { responseCode?: number })?.responseCode;
+    const msg = err instanceof Error ? err.message : '';
+    // Some Exim/cPanel servers reject AUTH PLAIN yet accept AUTH LOGIN
+    if (code === 535 || msg.includes('535') || msg.includes('EAUTH')) {
+      const retryLogin = buildNodemailerTransport(cfg, 'LOGIN');
+      try {
+        await retryLogin.verify();
+        return;
+      } finally {
+        retryLogin.close();
+      }
+    }
+    throw err;
+  } finally {
+    first.close();
+  }
 }
 
 async function defaultSendSmtp(
   cfg: SmtpAuthInput,
   msg: { from: string; to: string[]; subject: string; text: string; html: string }
 ): Promise<{ messageId: string }> {
-  const transporter = nodemailer.createTransport({
-    host: cfg.host,
-    port: cfg.port,
-    secure: cfg.secure,
-    auth: { user: cfg.user, pass: cfg.pass },
-    connectionTimeout: 10_000,
-    greetingTimeout: 10_000,
-    socketTimeout: 12_000,
-  });
-  try {
-    const info = await transporter.sendMail({
-      from: msg.from,
-      to: msg.to.join(', '),
-      subject: msg.subject,
-      text: msg.text,
-      html: msg.html,
-    });
-    return { messageId: info.messageId || `msg_${Date.now()}` };
-  } finally {
-    transporter.close();
-  }
-}
+  const sendWith = async (method: 'PLAIN' | 'LOGIN') => {
+    const transporter = buildNodemailerTransport(cfg, method);
+    try {
+      const info = await transporter.sendMail({
+        from: msg.from,
+        to: msg.to.join(', '),
+        subject: msg.subject,
+        text: msg.text,
+        html: msg.html,
+      });
+      return { messageId: info.messageId || `msg_${Date.now()}` };
+    } finally {
+      transporter.close();
+    }
+  };
 
-function escapeImapQuoted(val: string): string {
-  return `"${val.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+  try {
+    return await sendWith(cfg.authMethod || 'PLAIN');
+  } catch (err) {
+    const code = (err as { responseCode?: number })?.responseCode;
+    if (code === 535 && cfg.authMethod !== 'LOGIN') {
+      return sendWith('LOGIN');
+    }
+    throw err;
+  }
 }
 
 async function defaultVerifyAndCheckImap(
   cfg: ImapAuthInput
 ): Promise<{ totalMessages: number; unseenMessages: number }> {
   return new Promise((resolve, reject) => {
-    const socket = cfg.secure
-      ? tls.connect({ host: cfg.host, port: cfg.port, servername: cfg.host, timeout: 8_000 })
-      : net.connect({ host: cfg.host, port: cfg.port, timeout: 8_000 });
+    const effectiveSecure = cfg.port === 143 ? false : cfg.port === 993 ? true : cfg.secure;
+    const socket = effectiveSecure
+      ? tls.connect({ host: cfg.host, port: cfg.port, servername: cfg.host, timeout: 10_000 })
+      : net.connect({ host: cfg.host, port: cfg.port, timeout: 10_000 });
 
-    let stage: 'GREETING' | 'LOGIN' | 'STATUS' | 'LOGOUT' | 'DONE' = 'GREETING';
+    let stage: 'GREETING' | 'AUTH_CHALLENGE' | 'LOGIN' | 'STATUS' | 'LOGOUT' | 'DONE' = 'GREETING';
     let buffer = '';
     let totalMessages = 0;
     let unseenMessages = 0;
     let settled = false;
+    const plainToken = Buffer.from(`\0${cfg.user}\0${cfg.pass}`, 'utf8').toString('base64');
 
     const finish = (err?: Error) => {
       if (settled) return;
@@ -135,16 +164,27 @@ async function defaultVerifyAndCheckImap(
       for (const line of lines) {
         if (!line) continue;
         if (stage === 'GREETING' && (line.startsWith('* OK') || line.startsWith('* PREAUTH'))) {
-          stage = 'LOGIN';
-          socket.write(`a1 LOGIN ${escapeImapQuoted(cfg.user)} ${escapeImapQuoted(cfg.pass)}\r\n`);
+          stage = 'AUTH_CHALLENGE';
+          socket.write('a1 AUTHENTICATE PLAIN\r\n');
           continue;
+        }
+        if (stage === 'AUTH_CHALLENGE') {
+          if (line.startsWith('+')) {
+            stage = 'LOGIN';
+            socket.write(`${plainToken}\r\n`);
+            continue;
+          }
+          if (line.startsWith('a1 NO') || line.startsWith('a1 BAD')) {
+            finish(new Error(`IMAP authentication failed: ${line}`));
+            return;
+          }
         }
         if (stage === 'LOGIN') {
           if (line.startsWith('a1 OK')) {
             stage = 'STATUS';
             socket.write('a2 STATUS "INBOX" (MESSAGES UNSEEN)\r\n');
           } else if (line.startsWith('a1 NO') || line.startsWith('a1 BAD')) {
-            finish(new Error('IMAP authentication rejected credentials'));
+            finish(new Error('IMAP authentication rejected credentials ([AUTHENTICATIONFAILED])'));
             return;
           }
           continue;
@@ -190,6 +230,7 @@ export function buildDefaultMailSyncConfig(tenant: Tenant, now = new Date().toIS
     authUsername: domain === DEFAULT_OFFICIAL_DOMAIN ? DEFAULT_SENDER_EMAIL : `rgm@${domain}`,
     hasSavedCredentials: false,
     authStatus: 'UNCONFIGURED',
+    verifyImap: true,
     domainAutoJoinEnabled: false,
     defaultAutoJoinPackageId: `${tenant.id}_pkg_sales_manager`,
     notifyOnAccountCreated: true,
@@ -215,6 +256,7 @@ export async function getOrInitMailSyncConfig(
     );
     return {
       ...cfg,
+      verifyImap: cfg.verifyImap ?? true,
       hasSavedCredentials: Boolean((secretDoc.exists && secretDoc.data()?.encryptedPassword) || envAvailable),
     };
   }
@@ -232,8 +274,8 @@ async function resolveMailPassword(
   suppliedPassword?: string,
   useEnvSecret?: boolean
 ): Promise<string | null> {
-  if (suppliedPassword && suppliedPassword.trim().length > 0) {
-    return suppliedPassword.trim();
+  if (suppliedPassword !== undefined && suppliedPassword.length > 0) {
+    return suppliedPassword;
   }
   if (useEnvSecret && process.env.MAIL_PASSWORD && officialDomain.toLowerCase() === DEFAULT_OFFICIAL_DOMAIN) {
     return process.env.MAIL_PASSWORD;
@@ -280,6 +322,7 @@ export async function authenticateAndSaveMailConfig(
     notifyOnRgmDecision: boolean;
     notifyOnGuardrailPause: boolean;
     verifyConnection: boolean;
+    verifyImap?: boolean;
   },
   deps: MailTransportDeps = {}
 ): Promise<{ config: MailSyncConfigPublic; verification: { smtpOk: boolean; imapOk: boolean; totalMessages?: number; unseenMessages?: number } }> {
@@ -317,7 +360,11 @@ export async function authenticateAndSaveMailConfig(
   let nextAuthStatus = currentCfg.authStatus;
   let lastError: string | undefined;
 
-  if (input.verifyConnection || (input.password && input.password.trim().length > 0) || input.useEnvSecret) {
+  const hasInlinePassword = Boolean(input.password && input.password.length > 0);
+  const shouldVerifyImap = input.verifyImap !== false;
+  const normalizedSmtpSecure = input.smtpPort === 465 ? true : input.smtpPort === 587 ? false : input.smtpSecure;
+
+  if (input.verifyConnection || hasInlinePassword) {
     if (!resolvedPassword) {
       throw new ApiError(
         400,
@@ -330,32 +377,65 @@ export async function authenticateAndSaveMailConfig(
       await verifySmtpFn({
         host: input.smtpHost.trim(),
         port: input.smtpPort,
-        secure: input.smtpSecure,
+        secure: normalizedSmtpSecure,
         user: input.authUsername.trim(),
         pass: resolvedPassword,
       });
       smtpOk = true;
 
-      const verifyImapFn = deps.verifyAndCheckImap || defaultVerifyAndCheckImap;
-      const imapStats = await verifyImapFn({
-        host: input.imapHost.trim(),
-        port: input.imapPort,
-        secure: input.imapSecure,
-        user: input.authUsername.trim(),
-        pass: resolvedPassword,
-      });
-      imapOk = true;
-      totalMessages = imapStats.totalMessages;
-      unseenMessages = imapStats.unseenMessages;
+      if (shouldVerifyImap) {
+        const verifyImapFn = deps.verifyAndCheckImap || defaultVerifyAndCheckImap;
+        const imapStats = await verifyImapFn({
+          host: input.imapHost.trim(),
+          port: input.imapPort,
+          secure: input.imapSecure,
+          user: input.authUsername.trim(),
+          pass: resolvedPassword,
+        });
+        imapOk = true;
+        totalMessages = imapStats.totalMessages;
+        unseenMessages = imapStats.unseenMessages;
+      }
       nextAuthStatus = 'VERIFIED';
+      lastError = undefined;
     } catch (err) {
       nextAuthStatus = 'AUTH_ERROR';
-      lastError = err instanceof Error ? err.message : 'Mail server authentication failed';
+      const rawMessage = err instanceof Error ? err.message : 'Mail server authentication failed';
+      const isAuthReject = /535|incorrect authentication|authentication failed|invalid login|eauth/i.test(rawMessage);
+      lastError = isAuthReject
+        ? `${rawMessage} — Verify in cPanel that ${input.authUsername.trim()} is an active Email Account (not an alias/forwarder), confirm its mailbox password, check cPHulk brute-force locks, or test Port 587 STARTTLS / SMTP-only verification.`
+        : rawMessage;
+      await db
+        .collection<MailSyncConfigPublic>('mail_sync_configs')
+        .doc(tenant.id)
+        .update({
+          officialDomain: input.officialDomain.trim().toLowerCase().replace(/^@/, ''),
+          senderEmail: input.senderEmail.trim().toLowerCase(),
+          senderName: input.senderName.trim(),
+          smtpHost: input.smtpHost.trim(),
+          smtpPort: input.smtpPort,
+          smtpSecure: normalizedSmtpSecure,
+          imapHost: input.imapHost.trim(),
+          imapPort: input.imapPort,
+          imapSecure: input.imapSecure,
+          authUsername: input.authUsername.trim(),
+          verifyImap: shouldVerifyImap,
+          domainAutoJoinEnabled: input.domainAutoJoinEnabled,
+          defaultAutoJoinPackageId: input.defaultAutoJoinPackageId,
+          notifyOnAccountCreated: input.notifyOnAccountCreated,
+          notifyOnPendingRgm: input.notifyOnPendingRgm,
+          notifyOnRgmDecision: input.notifyOnRgmDecision,
+          notifyOnGuardrailPause: input.notifyOnGuardrailPause,
+          authStatus: 'AUTH_ERROR',
+          lastError,
+          updatedAt: new Date().toISOString(),
+        })
+        .catch(() => undefined);
       throw new ApiError(400, 'MAIL_AUTH_FAILED', lastError);
     }
   }
 
-  if (resolvedPassword && ((input.password && input.password.trim().length > 0) || input.useEnvSecret)) {
+  if (resolvedPassword && (hasInlinePassword || (input.verifyConnection && input.useEnvSecret))) {
     const whSecretDoc = await db.collection<{ secretHex: string }>('webhook_secrets').doc(tenant.id).get();
     if (!whSecretDoc.exists || !whSecretDoc.data()?.secretHex) {
       throw new ApiError(500, 'TENANT_KEY_MISSING');
@@ -385,7 +465,9 @@ export async function authenticateAndSaveMailConfig(
     imapSecure: input.imapSecure,
     authUsername: input.authUsername.trim(),
     hasSavedCredentials: Boolean(resolvedPassword || currentCfg.hasSavedCredentials),
+    verifyImap: shouldVerifyImap,
     authStatus: nextAuthStatus,
+    ...(lastError ? { lastError } : nextAuthStatus === 'VERIFIED' ? { lastError: '' } : {}),
     ...(resolvedLastVerifiedAt !== undefined ? { lastVerifiedAt: resolvedLastVerifiedAt } : {}),
     ...(resolvedLastSyncAt !== undefined ? { lastSyncAt: resolvedLastSyncAt } : {}),
     ...(totalMessages !== undefined ? { lastImapMessagesCount: totalMessages } : {}),
@@ -555,7 +637,7 @@ export async function syncOfficialDomainAndInbox(
 
   let imapStats: { totalMessages: number; unseenMessages: number } | null = null;
   const password = await resolveMailPassword(db, tenant.id, cfg.officialDomain);
-  if (password && cfg.authStatus === 'VERIFIED') {
+  if (password && cfg.authStatus === 'VERIFIED' && cfg.verifyImap !== false) {
     const checkImap = deps.verifyAndCheckImap || defaultVerifyAndCheckImap;
     imapStats = await checkImap({
       host: cfg.imapHost,
@@ -568,6 +650,11 @@ export async function syncOfficialDomainAndInbox(
       lastSyncAt: now,
       lastImapMessagesCount: imapStats.totalMessages,
       lastImapUnseenCount: imapStats.unseenMessages,
+      updatedAt: now,
+    });
+  } else {
+    await db.collection<MailSyncConfigPublic>('mail_sync_configs').doc(tenant.id).update({
+      lastSyncAt: now,
       updatedAt: now,
     });
   }

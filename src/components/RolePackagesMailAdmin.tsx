@@ -2,6 +2,8 @@
 
 import {
   CheckCircle2,
+  Eye,
+  EyeOff,
   KeyRound,
   MailCheck,
   Plus,
@@ -140,7 +142,9 @@ export function RolePackagesMailAdmin({
   const [imapSecure, setImapSecure] = useState(mailSyncConfig?.imapSecure ?? true);
   const [authUsername, setAuthUsername] = useState(mailSyncConfig?.authUsername || 'rgm@retalviewgroup.com');
   const [mailPassword, setMailPassword] = useState('');
+  const [showMailPassword, setShowMailPassword] = useState(false);
   const [useEnvSecret, setUseEnvSecret] = useState(false);
+  const [verifyImap, setVerifyImap] = useState(mailSyncConfig?.verifyImap ?? true);
   const [domainAutoJoinEnabled, setDomainAutoJoinEnabled] = useState(
     mailSyncConfig?.domainAutoJoinEnabled ?? false
   );
@@ -177,6 +181,7 @@ export function RolePackagesMailAdmin({
     setImapPort(mailSyncConfig.imapPort);
     setImapSecure(mailSyncConfig.imapSecure);
     setAuthUsername(mailSyncConfig.authUsername);
+    setVerifyImap(mailSyncConfig.verifyImap ?? true);
     setDomainAutoJoinEnabled(mailSyncConfig.domainAutoJoinEnabled);
     setDefaultAutoJoinPackageId(mailSyncConfig.defaultAutoJoinPackageId);
     setNotifyOnAccountCreated(mailSyncConfig.notifyOnAccountCreated);
@@ -245,40 +250,69 @@ export function RolePackagesMailAdmin({
     }
   };
 
+  const buildMailPayload = (verifyConnection: boolean) => {
+    const numericSmtpPort = Number(smtpPort);
+    const normalizedSmtpSecure = numericSmtpPort === 465 ? true : numericSmtpPort === 587 ? false : smtpSecure;
+    return {
+      officialDomain: officialDomain.trim().toLowerCase().replace(/^@/, ''),
+      senderEmail: senderEmail.trim().toLowerCase(),
+      senderName: senderName.trim(),
+      smtpHost: smtpHost.trim(),
+      smtpPort: numericSmtpPort,
+      smtpSecure: normalizedSmtpSecure,
+      imapHost: imapHost.trim(),
+      imapPort: Number(imapPort),
+      imapSecure,
+      authUsername: authUsername.trim(),
+      password: mailPassword.length > 0 ? mailPassword : undefined,
+      useEnvSecret,
+      verifyImap,
+      domainAutoJoinEnabled,
+      defaultAutoJoinPackageId,
+      notifyOnAccountCreated,
+      notifyOnPendingRgm,
+      notifyOnRgmDecision,
+      notifyOnGuardrailPause,
+      verifyConnection,
+    };
+  };
+
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setBanner(null);
     try {
-      const hasNewSecret = Boolean(mailPassword.trim()) || useEnvSecret;
-      await onAuthenticateMail({
-        officialDomain,
-        senderEmail,
-        senderName,
-        smtpHost,
-        smtpPort: Number(smtpPort),
-        smtpSecure,
-        imapHost,
-        imapPort: Number(imapPort),
-        imapSecure,
-        authUsername,
-        password: mailPassword.trim() || undefined,
-        useEnvSecret,
-        domainAutoJoinEnabled,
-        defaultAutoJoinPackageId,
-        notifyOnAccountCreated,
-        notifyOnPendingRgm,
-        notifyOnRgmDecision,
-        notifyOnGuardrailPause,
-        verifyConnection: hasNewSecret || mailSyncConfig?.authStatus !== 'VERIFIED',
-      });
+      await onAuthenticateMail(buildMailPayload(true));
       setMailPassword('');
       setBanner({
         kind: 'ok',
         text:
           locale === 'ar'
-            ? 'تم توثيق SMTP و IMAPS وحفظ سياسة المزامنة الرسمية بنجاح.'
-            : 'Authenticated SMTP + IMAPS and saved official domain auto-sync policy.',
+            ? verifyImap
+              ? 'تم توثيق SMTP و IMAPS وحفظ سياسة المزامنة الرسمية بنجاح.'
+              : 'تم توثيق إرسال SMTP وحفظ سياسة المزامنة الرسمية بنجاح.'
+            : verifyImap
+              ? 'Authenticated SMTP + IMAPS and saved official domain auto-sync policy.'
+              : 'Authenticated SMTP outbound transport and saved official domain auto-sync policy.',
+      });
+    } catch (err) {
+      setBanner({ kind: 'err', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSavePolicyOnly = async () => {
+    setBusy(true);
+    setBanner(null);
+    try {
+      await onAuthenticateMail(buildMailPayload(false));
+      setBanner({
+        kind: 'ok',
+        text:
+          locale === 'ar'
+            ? 'تم حفظ سياسة مزامنة النطاق وإشعارات البريد دون إعادة توثيق كلمة المرور.'
+            : 'Saved official domain auto-sync and notification preferences.',
       });
     } catch (err) {
       setBanner({ kind: 'err', text: err instanceof Error ? err.message : String(err) });
@@ -779,14 +813,38 @@ export function RolePackagesMailAdmin({
               <label htmlFor="smtp-port" className="block text-xs font-semibold text-[var(--ink-secondary)]">
                 {t.smtpPortLabel}
               </label>
-              <input
-                id="smtp-port"
-                type="number"
-                required
-                value={smtpPort}
-                onChange={(e) => setSmtpPort(Number(e.target.value))}
-                className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 font-mono-num text-xs"
-              />
+              <div className="flex gap-1.5">
+                <input
+                  id="smtp-port"
+                  type="number"
+                  required
+                  value={smtpPort}
+                  onChange={(e) => {
+                    const nextPort = Number(e.target.value);
+                    setSmtpPort(nextPort);
+                    if (nextPort === 465) setSmtpSecure(true);
+                    else if (nextPort === 587) setSmtpSecure(false);
+                  }}
+                  className="mt-1 w-20 rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 font-mono-num text-xs"
+                />
+                <select
+                  aria-label="SMTP Security"
+                  value={smtpSecure && smtpPort !== 587 ? '465' : '587'}
+                  onChange={(e) => {
+                    if (e.target.value === '465') {
+                      setSmtpPort(465);
+                      setSmtpSecure(true);
+                    } else {
+                      setSmtpPort(587);
+                      setSmtpSecure(false);
+                    }
+                  }}
+                  className="mt-1 min-w-0 flex-1 rounded-lg border border-[var(--border-strong)] bg-white px-2 py-2 text-[11px] font-medium"
+                >
+                  <option value="465">{t.smtpSecurityTlsLabel}</option>
+                  <option value="587">{t.smtpSecurityStarttlsLabel}</option>
+                </select>
+              </div>
             </div>
             <div>
               <label htmlFor="imap-host" className="block text-xs font-semibold text-[var(--ink-secondary)]">
@@ -809,7 +867,12 @@ export function RolePackagesMailAdmin({
                 type="number"
                 required
                 value={imapPort}
-                onChange={(e) => setImapPort(Number(e.target.value))}
+                onChange={(e) => {
+                  const nextPort = Number(e.target.value);
+                  setImapPort(nextPort);
+                  if (nextPort === 993) setImapSecure(true);
+                  else if (nextPort === 143) setImapSecure(false);
+                }}
                 className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 font-mono-num text-xs"
               />
             </div>
@@ -832,21 +895,41 @@ export function RolePackagesMailAdmin({
               <label htmlFor="mail-pass" className="block text-xs font-semibold text-[var(--ink-secondary)]">
                 {t.mailPasswordLabel}
               </label>
-              <input
-                id="mail-pass"
-                type="password"
-                autoComplete="new-password"
-                placeholder={
-                  mailSyncConfig?.hasSavedCredentials
-                    ? t.mailPasswordSavedPlaceholder
-                    : 'SMTP / IMAP password'
-                }
-                value={mailPassword}
-                onChange={(e) => setMailPassword(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 font-mono-num text-xs"
-              />
+              <div className="relative mt-1">
+                <input
+                  id="mail-pass"
+                  type={showMailPassword ? 'text' : 'password'}
+                  autoComplete="off"
+                  placeholder={
+                    mailSyncConfig?.hasSavedCredentials
+                      ? t.mailPasswordSavedPlaceholder
+                      : 'SMTP / IMAP password'
+                  }
+                  value={mailPassword}
+                  onChange={(e) => setMailPassword(e.target.value)}
+                  className="w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 pe-16 font-mono-num text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowMailPassword((prev) => !prev)}
+                  className="absolute inset-y-1 end-1 inline-flex items-center gap-1 rounded-md px-2 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]"
+                >
+                  {showMailPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  <span>{showMailPassword ? t.hidePasswordLabel : t.showPasswordLabel}</span>
+                </button>
+              </div>
             </div>
           </div>
+
+          {mailSyncConfig?.authStatus === 'AUTH_ERROR' && mailSyncConfig.lastError ? (
+            <div
+              role="alert"
+              className="rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-900"
+            >
+              <p className="font-semibold">MAIL_AUTH_FAILED</p>
+              <p className="mt-0.5 break-words font-mono-num text-[11px]">{mailSyncConfig.lastError}</p>
+            </div>
+          ) : null}
 
           {/* Domain Auto-Sync & Notification Policy Checkboxes */}
           <div className="grid gap-3 rounded-xl border border-[var(--border-ledger)] bg-[var(--bg-canvas)] p-4 sm:grid-cols-2">
@@ -882,6 +965,15 @@ export function RolePackagesMailAdmin({
                     ))}
                 </select>
               </div>
+              <label className="flex cursor-pointer items-center gap-2 text-[11px] text-[var(--ink-secondary)]">
+                <input
+                  type="checkbox"
+                  checked={verifyImap}
+                  onChange={(e) => setVerifyImap(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-[var(--accent-brass)]"
+                />
+                {t.verifyImapCheckboxLabel}
+              </label>
               <label className="flex cursor-pointer items-center gap-2 text-[11px] text-[var(--ink-muted)]">
                 <input
                   type="checkbox"
@@ -934,14 +1026,24 @@ export function RolePackagesMailAdmin({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <button
-              type="submit"
-              disabled={busy}
-              className="inline-flex items-center gap-2 rounded-lg bg-[var(--ink-primary)] px-4 py-2 text-xs font-semibold text-white"
-            >
-              <KeyRound className="h-3.5 w-3.5 text-[#e5c27b]" />
-              {t.authenticateMailBtn}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="submit"
+                disabled={busy}
+                className="inline-flex items-center gap-2 rounded-lg bg-[var(--ink-primary)] px-4 py-2 text-xs font-semibold text-white"
+              >
+                <KeyRound className="h-3.5 w-3.5 text-[#e5c27b]" />
+                {t.authenticateMailBtn}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleSavePolicyOnly}
+                className="inline-flex items-center gap-2 rounded-lg border border-[var(--border-strong)] bg-white px-3.5 py-2 text-xs font-semibold text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)]"
+              >
+                {t.savePolicyOnlyBtn}
+              </button>
+            </div>
 
             <div className="flex flex-wrap items-center gap-2">
               <input

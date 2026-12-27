@@ -310,8 +310,171 @@ describe('Super Admin Role Packages, Account Provisioning, Official Domain Auto-
       const blockedSuspended = await reqJson(server, 'GET', '/api/v1/workspace', { token: 'token-auto-sales' });
       expect(blockedSuspended.status).toBe(403);
       expect(blockedSuspended.json.error).toBe('ACCOUNT_SUSPENDED');
+
+      // 9. Policy-only save (verifyConnection: false) preserves VERIFIED credentials & skips SMTP/IMAP checks
+      const cfgBeforeRes = await reqJson(server, 'GET', '/api/v1/mail-sync/config', {
+        token: 'token-rgm',
+        headers: { 'x-tenant-id': tenantId },
+      });
+      expect(cfgBeforeRes.status).toBe(200);
+      const beforeCfg = cfgBeforeRes.json.config;
+      const imapChecksBefore = imapChecks;
+
+      const policyOnlyRes = await reqJson(server, 'POST', '/api/v1/mail-sync/authenticate', {
+        token: 'token-rgm',
+        headers: { 'x-tenant-id': tenantId },
+        body: {
+          officialDomain: beforeCfg.officialDomain,
+          senderEmail: beforeCfg.senderEmail,
+          senderName: beforeCfg.senderName,
+          smtpHost: beforeCfg.smtpHost,
+          smtpPort: beforeCfg.smtpPort,
+          smtpSecure: beforeCfg.smtpSecure,
+          imapHost: beforeCfg.imapHost,
+          imapPort: beforeCfg.imapPort,
+          imapSecure: beforeCfg.imapSecure,
+          authUsername: beforeCfg.authUsername,
+          useEnvSecret: true,
+          verifyImap: true,
+          domainAutoJoinEnabled: false,
+          defaultAutoJoinPackageId: beforeCfg.defaultAutoJoinPackageId,
+          notifyOnAccountCreated: false,
+          notifyOnPendingRgm: true,
+          notifyOnRgmDecision: true,
+          notifyOnGuardrailPause: true,
+          verifyConnection: false,
+        },
+      });
+      expect(policyOnlyRes.status).toBe(200);
+      expect(policyOnlyRes.json.config.authStatus).toBe('VERIFIED');
+      expect(policyOnlyRes.json.config.hasSavedCredentials).toBe(true);
+      expect(policyOnlyRes.json.config.domainAutoJoinEnabled).toBe(false);
+      expect(policyOnlyRes.json.verification.smtpOk).toBe(false);
+      expect(imapChecks).toBe(imapChecksBefore);
+
+      // 10. verifyImap: false marks SMTP verified cleanly without calling IMAP
+      const smtpOnlyRes = await reqJson(server, 'POST', '/api/v1/mail-sync/authenticate', {
+        token: 'token-rgm',
+        headers: { 'x-tenant-id': tenantId },
+        body: {
+          officialDomain: beforeCfg.officialDomain,
+          senderEmail: beforeCfg.senderEmail,
+          senderName: beforeCfg.senderName,
+          smtpHost: beforeCfg.smtpHost,
+          smtpPort: 587,
+          smtpSecure: true,
+          imapHost: beforeCfg.imapHost,
+          imapPort: beforeCfg.imapPort,
+          imapSecure: beforeCfg.imapSecure,
+          authUsername: beforeCfg.authUsername,
+          useEnvSecret: false,
+          verifyImap: false,
+          domainAutoJoinEnabled: true,
+          defaultAutoJoinPackageId: beforeCfg.defaultAutoJoinPackageId,
+          notifyOnAccountCreated: true,
+          notifyOnPendingRgm: true,
+          notifyOnRgmDecision: true,
+          notifyOnGuardrailPause: true,
+          verifyConnection: true,
+        },
+      });
+      expect(smtpOnlyRes.status).toBe(200);
+      expect(smtpOnlyRes.json.verification.smtpOk).toBe(true);
+      expect(smtpOnlyRes.json.verification.imapOk).toBe(false);
+      expect(smtpOnlyRes.json.config.verifyImap).toBe(false);
+      expect(smtpOnlyRes.json.config.authStatus).toBe('VERIFIED');
+      expect(imapChecks).toBe(imapChecksBefore);
+
+      const syncSmtpOnlyRes = await reqJson(server, 'POST', '/api/v1/mail-sync/sync-now', {
+        token: 'token-rgm',
+        headers: { 'x-tenant-id': tenantId },
+        body: {},
+      });
+      expect(syncSmtpOnlyRes.status).toBe(200);
+      expect(syncSmtpOnlyRes.json.imapStats).toBeNull();
+      expect(imapChecks).toBe(imapChecksBefore);
     } finally {
       server.close();
+    }
+  });
+
+  it('persists AUTH_ERROR, lastError, and non-secret policy fields when MAIL_AUTH_FAILED occurs', async () => {
+    const db2 = new MemoryDb();
+    const app2 = createApiApp({
+      db: db2,
+      verifyIdToken: async () => ({
+        uid: 'uid-rgm-autherr',
+        email: 'rgm@retalviewgroup.com',
+        name: 'RGM Admin',
+        emailVerified: true,
+      }),
+      mailTransport: {
+        verifySmtp: async () => {
+          throw new Error('Invalid login: 535 Incorrect authentication data');
+        },
+        verifyAndCheckImap: async () => ({ totalMessages: 0, unseenMessages: 0 }),
+        sendSmtp: async () => ({ messageId: 'unused' }),
+      },
+    });
+    const server2 = app2.listen(0);
+    try {
+      const bootRes = await reqJson(server2, 'POST', '/api/v1/tenancy/bootstrap', {
+        token: 'token-rgm',
+        body: {},
+      });
+      expect([200, 201]).toContain(bootRes.status);
+      const tenantId2 = bootRes.json.tenant.id as string;
+
+      const cfgRes = await reqJson(server2, 'GET', '/api/v1/mail-sync/config', {
+        token: 'token-rgm',
+        headers: { 'x-tenant-id': tenantId2 },
+      });
+      expect(cfgRes.status).toBe(200);
+      const cfg0 = cfgRes.json.config;
+
+      const authFailRes = await reqJson(server2, 'POST', '/api/v1/mail-sync/authenticate', {
+        token: 'token-rgm',
+        headers: { 'x-tenant-id': tenantId2 },
+        body: {
+          officialDomain: cfg0.officialDomain,
+          senderEmail: cfg0.senderEmail,
+          senderName: cfg0.senderName,
+          smtpHost: cfg0.smtpHost,
+          smtpPort: 587,
+          smtpSecure: true,
+          imapHost: cfg0.imapHost,
+          imapPort: cfg0.imapPort,
+          imapSecure: cfg0.imapSecure,
+          authUsername: cfg0.authUsername,
+          password: 'wrong-password',
+          useEnvSecret: false,
+          verifyImap: false,
+          domainAutoJoinEnabled: true,
+          defaultAutoJoinPackageId: cfg0.defaultAutoJoinPackageId,
+          notifyOnAccountCreated: true,
+          notifyOnPendingRgm: true,
+          notifyOnRgmDecision: true,
+          notifyOnGuardrailPause: true,
+          verifyConnection: true,
+        },
+      });
+      expect(authFailRes.status).toBe(400);
+      expect(authFailRes.json.error).toBe('MAIL_AUTH_FAILED');
+      expect(String(authFailRes.json.message)).toContain('535 Incorrect authentication data');
+
+      const afterFailCfgRes = await reqJson(server2, 'GET', '/api/v1/mail-sync/config', {
+        token: 'token-rgm',
+        headers: { 'x-tenant-id': tenantId2 },
+      });
+      expect(afterFailCfgRes.status).toBe(200);
+      expect(afterFailCfgRes.json.config.authStatus).toBe('AUTH_ERROR');
+      expect(String(afterFailCfgRes.json.config.lastError)).toContain('535 Incorrect authentication data');
+      expect(afterFailCfgRes.json.config.verifyImap).toBe(false);
+      expect(afterFailCfgRes.json.config.smtpPort).toBe(587);
+      expect(afterFailCfgRes.json.config.smtpSecure).toBe(false);
+      expect(afterFailCfgRes.json.config.domainAutoJoinEnabled).toBe(true);
+    } finally {
+      server2.close();
     }
   });
 });
