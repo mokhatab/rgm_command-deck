@@ -6,6 +6,7 @@ import { apiRequest } from '@/lib/apiClient';
 import { signInWithGooglePopup, signOutUser } from '@/lib/firebaseClient';
 import { useRgmWorkspace } from '@/lib/useRgmWorkspace';
 import { getMessages } from '@/shared/i18n';
+import { resolveEffectivePermissions } from '@/shared/rolePackages';
 import type { CurrencyCode, ImportType, LocaleCode, RoleCode } from '@/shared/types';
 import { AppHeader, type TabKey } from './AppHeader';
 import { CommandCenterView } from './CommandCenterView';
@@ -31,6 +32,7 @@ export function RgmShell() {
     restrictionRequests,
     auditLogs,
     loadingWorkspace,
+    workspaceError,
     loadWorkspaceAndReport,
     persistUserPrefs,
   } = useRgmWorkspace();
@@ -143,6 +145,8 @@ export function RgmShell() {
 
   const tenantId = workspace?.tenant?.id || '';
   const activeRole = workspace?.membership?.role || 'REGIONAL_GM';
+  const effectivePermissions =
+    workspace?.effectivePermissions || resolveEffectivePermissions(workspace?.membership);
   const pendingCount = restrictionRequests.filter((r) => r.status === 'PENDING_RGM').length;
 
   return (
@@ -159,6 +163,8 @@ export function RgmShell() {
         authReady={authReady}
         user={user}
         tenant={workspace?.tenant}
+        membership={workspace?.membership}
+        effectivePermissions={effectivePermissions}
         onSelectCurrency={handleCurrencyChange}
         onToggleLocale={handleToggleLocale}
         onSelectTab={setActiveTab}
@@ -167,6 +173,25 @@ export function RgmShell() {
       />
 
       <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6">
+        {workspaceError ? (
+          <div
+            role="alert"
+            className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-[var(--accent-crimson-soft)] px-4 py-3 text-sm text-[var(--accent-crimson)]"
+          >
+            <div>
+              <div className="font-bold">{t.accountSuspendedTitle}</div>
+              <div className="text-xs">{workspaceError}</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => signOutUser()}
+              className="rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold text-[var(--accent-crimson)]"
+            >
+              {t.signOut}
+            </button>
+          </div>
+        ) : null}
+
         {user && workspace && !workspace.initialized && !loadingWorkspace ? (
           <section className="mb-6 rounded-xl border border-[var(--accent-brass)] bg-[var(--bg-surface)] p-6">
             <div className="flex items-start gap-3">
@@ -362,7 +387,15 @@ export function RgmShell() {
             <GovernanceAuditView
               locale={locale}
               activeRole={activeRole}
+              currentUid={user.uid}
+              ownerUid={workspace.tenant?.ownerUid || ''}
               isTenantOwner={workspace.tenant?.ownerUid === user.uid}
+              effectivePermissions={effectivePermissions}
+              properties={workspace.properties || []}
+              rolePackages={workspace.rolePackages || []}
+              memberships={workspace.memberships || []}
+              mailSyncConfig={workspace.mailSyncConfig}
+              mailNotifications={workspace.mailNotifications || []}
               fxRates={workspace.fxRates || []}
               auditLogs={auditLogs}
               onSwitchSandboxRole={async (role: RoleCode) => {
@@ -372,6 +405,57 @@ export function RgmShell() {
                   body: { role },
                 });
                 await loadWorkspaceAndReport();
+              }}
+              onSaveRolePackage={async (payload) => {
+                await apiRequest('/api/v1/tenancy/role-packages', {
+                  method: 'POST',
+                  tenantId,
+                  body: payload,
+                });
+                await loadWorkspaceAndReport();
+              }}
+              onCreateMemberAccount={async (payload) => {
+                await apiRequest('/api/v1/tenancy/members', {
+                  method: 'POST',
+                  tenantId,
+                  body: payload,
+                });
+                await loadWorkspaceAndReport();
+              }}
+              onUpdateMemberAccount={async (memberId, payload) => {
+                await apiRequest(`/api/v1/tenancy/members/${memberId}`, {
+                  method: 'PATCH',
+                  tenantId,
+                  body: payload,
+                });
+                await loadWorkspaceAndReport();
+              }}
+              onDeleteMemberAccount={async (memberId) => {
+                await apiRequest(`/api/v1/tenancy/members/${memberId}`, {
+                  method: 'DELETE',
+                  tenantId,
+                });
+                await loadWorkspaceAndReport();
+              }}
+              onAuthenticateMail={async (payload) => {
+                await apiRequest('/api/v1/mail-sync/authenticate', {
+                  method: 'POST',
+                  tenantId,
+                  body: payload,
+                });
+                await loadWorkspaceAndReport();
+              }}
+              onSyncOfficialDomain={async (testRecipientEmail) => {
+                const res = await apiRequest<{
+                  matchedOfficialCount: number;
+                  imapStats: { totalMessages: number; unseenMessages: number } | null;
+                }>('/api/v1/mail-sync/sync-now', {
+                  method: 'POST',
+                  tenantId,
+                  body: testRecipientEmail ? { testRecipientEmail } : {},
+                });
+                await loadWorkspaceAndReport();
+                return res;
               }}
               onUpdateFxRate={async (payload) => {
                 await apiRequest('/api/v1/fx-rates', { method: 'POST', tenantId, body: payload });

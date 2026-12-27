@@ -1,0 +1,611 @@
+import crypto from 'node:crypto';
+import net from 'node:net';
+import tls from 'node:tls';
+import nodemailer from 'nodemailer';
+import { isOfficialEmailForDomain } from '../../../shared/rolePackages';
+import type {
+  MailNotificationEventType,
+  MailNotificationLog,
+  MailSyncConfigPublic,
+  Membership,
+  RolePackage,
+  Tenant,
+} from '../../../shared/types';
+import { decryptTenantSecret, encryptTenantSecret } from '../../core/cryptoVault';
+import type { DbAdapter } from '../../core/dbTypes';
+import { ApiError } from '../../core/httpUtils';
+import { assertSuperAdminRgm } from '../../core/permissions';
+import { appendAuditLog } from '../audit/audit.service';
+
+export interface MailSecretDoc {
+  tenantId: string;
+  encryptedPassword: string;
+  updatedAt: string;
+  updatedByUid: string;
+}
+
+export interface SmtpAuthInput {
+  host: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  pass: string;
+}
+
+export interface ImapAuthInput {
+  host: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  pass: string;
+}
+
+export interface MailTransportDeps {
+  verifySmtp?: (cfg: SmtpAuthInput) => Promise<void>;
+  sendSmtp?: (
+    cfg: SmtpAuthInput,
+    msg: { from: string; to: string[]; subject: string; text: string; html: string }
+  ) => Promise<{ messageId: string }>;
+  verifyAndCheckImap?: (cfg: ImapAuthInput) => Promise<{ totalMessages: number; unseenMessages: number }>;
+}
+
+const DEFAULT_OFFICIAL_DOMAIN = 'retalviewgroup.com';
+const DEFAULT_SENDER_EMAIL = 'rgm@retalviewgroup.com';
+const DEFAULT_MAIL_HOST = 'mail.retalviewgroup.com';
+
+async function defaultVerifySmtp(cfg: SmtpAuthInput): Promise<void> {
+  const transporter = nodemailer.createTransport({
+    host: cfg.host,
+    port: cfg.port,
+    secure: cfg.secure,
+    auth: { user: cfg.user, pass: cfg.pass },
+    connectionTimeout: 10_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 10_000,
+  });
+  await transporter.verify();
+  transporter.close();
+}
+
+async function defaultSendSmtp(
+  cfg: SmtpAuthInput,
+  msg: { from: string; to: string[]; subject: string; text: string; html: string }
+): Promise<{ messageId: string }> {
+  const transporter = nodemailer.createTransport({
+    host: cfg.host,
+    port: cfg.port,
+    secure: cfg.secure,
+    auth: { user: cfg.user, pass: cfg.pass },
+    connectionTimeout: 10_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 12_000,
+  });
+  try {
+    const info = await transporter.sendMail({
+      from: msg.from,
+      to: msg.to.join(', '),
+      subject: msg.subject,
+      text: msg.text,
+      html: msg.html,
+    });
+    return { messageId: info.messageId || `msg_${Date.now()}` };
+  } finally {
+    transporter.close();
+  }
+}
+
+function escapeImapQuoted(val: string): string {
+  return `"${val.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+}
+
+async function defaultVerifyAndCheckImap(
+  cfg: ImapAuthInput
+): Promise<{ totalMessages: number; unseenMessages: number }> {
+  return new Promise((resolve, reject) => {
+    const socket = cfg.secure
+      ? tls.connect({ host: cfg.host, port: cfg.port, servername: cfg.host, timeout: 8_000 })
+      : net.connect({ host: cfg.host, port: cfg.port, timeout: 8_000 });
+
+    let stage: 'GREETING' | 'LOGIN' | 'STATUS' | 'LOGOUT' | 'DONE' = 'GREETING';
+    let buffer = '';
+    let totalMessages = 0;
+    let unseenMessages = 0;
+    let settled = false;
+
+    const finish = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      try {
+        socket.destroy();
+      } catch {
+        // ignore close errors
+      }
+      if (err) reject(err);
+      else resolve({ totalMessages, unseenMessages });
+    };
+
+    socket.on('timeout', () => finish(new Error('IMAP verification timed out')));
+    socket.on('error', (err) => finish(err));
+
+    socket.on('data', (chunk) => {
+      buffer += chunk.toString('utf8');
+      const lines = buffer.split('\r\n');
+      buffer = lines.pop() ?? '';
+
+      for (const line of lines) {
+        if (!line) continue;
+        if (stage === 'GREETING' && (line.startsWith('* OK') || line.startsWith('* PREAUTH'))) {
+          stage = 'LOGIN';
+          socket.write(`a1 LOGIN ${escapeImapQuoted(cfg.user)} ${escapeImapQuoted(cfg.pass)}\r\n`);
+          continue;
+        }
+        if (stage === 'LOGIN') {
+          if (line.startsWith('a1 OK')) {
+            stage = 'STATUS';
+            socket.write('a2 STATUS "INBOX" (MESSAGES UNSEEN)\r\n');
+          } else if (line.startsWith('a1 NO') || line.startsWith('a1 BAD')) {
+            finish(new Error('IMAP authentication rejected credentials'));
+            return;
+          }
+          continue;
+        }
+        if (stage === 'STATUS') {
+          const msgMatch = line.match(/MESSAGES\s+(\d+)/i);
+          const unseenMatch = line.match(/UNSEEN\s+(\d+)/i);
+          if (msgMatch) totalMessages = Number(msgMatch[1]);
+          if (unseenMatch) unseenMessages = Number(unseenMatch[1]);
+          if (line.startsWith('a2 OK')) {
+            stage = 'LOGOUT';
+            socket.write('a3 LOGOUT\r\n');
+          } else if (line.startsWith('a2 NO') || line.startsWith('a2 BAD')) {
+            finish(new Error('IMAP INBOX status query failed'));
+            return;
+          }
+          continue;
+        }
+        if (stage === 'LOGOUT' && (line.startsWith('a3 OK') || line.startsWith('* BYE'))) {
+          stage = 'DONE';
+          finish();
+          return;
+        }
+      }
+    });
+  });
+}
+
+export function buildDefaultMailSyncConfig(tenant: Tenant, now = new Date().toISOString()): MailSyncConfigPublic {
+  const domain = tenant.officialDomain?.trim().toLowerCase() || DEFAULT_OFFICIAL_DOMAIN;
+  return {
+    id: tenant.id,
+    tenantId: tenant.id,
+    officialDomain: domain,
+    senderEmail: domain === DEFAULT_OFFICIAL_DOMAIN ? DEFAULT_SENDER_EMAIL : `rgm@${domain}`,
+    senderName: tenant.nameEn || 'RGM Command Deck',
+    smtpHost: domain === DEFAULT_OFFICIAL_DOMAIN ? DEFAULT_MAIL_HOST : `mail.${domain}`,
+    smtpPort: 465,
+    smtpSecure: true,
+    imapHost: domain === DEFAULT_OFFICIAL_DOMAIN ? DEFAULT_MAIL_HOST : `mail.${domain}`,
+    imapPort: 993,
+    imapSecure: true,
+    authUsername: domain === DEFAULT_OFFICIAL_DOMAIN ? DEFAULT_SENDER_EMAIL : `rgm@${domain}`,
+    hasSavedCredentials: false,
+    authStatus: 'UNCONFIGURED',
+    domainAutoJoinEnabled: false,
+    defaultAutoJoinPackageId: `${tenant.id}_pkg_sales_manager`,
+    notifyOnAccountCreated: true,
+    notifyOnPendingRgm: true,
+    notifyOnRgmDecision: true,
+    notifyOnGuardrailPause: true,
+    updatedAt: now,
+    ownerUid: tenant.ownerUid,
+    memberUids: tenant.memberUids,
+  };
+}
+
+export async function getOrInitMailSyncConfig(
+  db: DbAdapter,
+  tenant: Tenant
+): Promise<MailSyncConfigPublic> {
+  const cfgDoc = await db.collection<MailSyncConfigPublic>('mail_sync_configs').doc(tenant.id).get();
+  if (cfgDoc.exists && cfgDoc.data()) {
+    const cfg = cfgDoc.data()!;
+    const secretDoc = await db.collection<MailSecretDoc>('mail_configs').doc(tenant.id).get();
+    const envAvailable = Boolean(
+      process.env.MAIL_PASSWORD && cfg.officialDomain === DEFAULT_OFFICIAL_DOMAIN
+    );
+    return {
+      ...cfg,
+      hasSavedCredentials: Boolean((secretDoc.exists && secretDoc.data()?.encryptedPassword) || envAvailable),
+    };
+  }
+  const initial = buildDefaultMailSyncConfig(tenant);
+  const envAvailable = Boolean(process.env.MAIL_PASSWORD);
+  initial.hasSavedCredentials = envAvailable;
+  await db.collection<MailSyncConfigPublic>('mail_sync_configs').doc(tenant.id).set(initial);
+  return initial;
+}
+
+async function resolveMailPassword(
+  db: DbAdapter,
+  tenantId: string,
+  officialDomain: string,
+  suppliedPassword?: string,
+  useEnvSecret?: boolean
+): Promise<string | null> {
+  if (suppliedPassword && suppliedPassword.trim().length > 0) {
+    return suppliedPassword.trim();
+  }
+  if (useEnvSecret && process.env.MAIL_PASSWORD && officialDomain.toLowerCase() === DEFAULT_OFFICIAL_DOMAIN) {
+    return process.env.MAIL_PASSWORD;
+  }
+  const [secretDoc, whSecretDoc] = await Promise.all([
+    db.collection<MailSecretDoc>('mail_configs').doc(tenantId).get(),
+    db.collection<{ secretHex: string }>('webhook_secrets').doc(tenantId).get(),
+  ]);
+  if (secretDoc.exists && secretDoc.data()?.encryptedPassword && whSecretDoc.exists && whSecretDoc.data()?.secretHex) {
+    try {
+      return decryptTenantSecret(whSecretDoc.data()!.secretHex, tenantId, secretDoc.data()!.encryptedPassword);
+    } catch {
+      return null;
+    }
+  }
+  if (process.env.MAIL_PASSWORD && officialDomain.toLowerCase() === DEFAULT_OFFICIAL_DOMAIN) {
+    return process.env.MAIL_PASSWORD;
+  }
+  return null;
+}
+
+export async function authenticateAndSaveMailConfig(
+  db: DbAdapter,
+  tenant: Tenant,
+  membership: Membership,
+  actorUid: string,
+  input: {
+    officialDomain: string;
+    senderEmail: string;
+    senderName: string;
+    smtpHost: string;
+    smtpPort: number;
+    smtpSecure: boolean;
+    imapHost: string;
+    imapPort: number;
+    imapSecure: boolean;
+    authUsername: string;
+    password?: string;
+    useEnvSecret?: boolean;
+    domainAutoJoinEnabled: boolean;
+    defaultAutoJoinPackageId: string;
+    notifyOnAccountCreated: boolean;
+    notifyOnPendingRgm: boolean;
+    notifyOnRgmDecision: boolean;
+    notifyOnGuardrailPause: boolean;
+    verifyConnection: boolean;
+  },
+  deps: MailTransportDeps = {}
+): Promise<{ config: MailSyncConfigPublic; verification: { smtpOk: boolean; imapOk: boolean; totalMessages?: number; unseenMessages?: number } }> {
+  assertSuperAdminRgm(membership);
+
+  const normalizedDomain = input.officialDomain.trim().toLowerCase();
+  const normalizedSender = input.senderEmail.trim().toLowerCase();
+  if (!isOfficialEmailForDomain(normalizedSender, normalizedDomain)) {
+    throw new ApiError(
+      400,
+      'INVALID_OFFICIAL_SENDER_DOMAIN',
+      `Sender email (${normalizedSender}) must belong to official domain @${normalizedDomain}.`
+    );
+  }
+
+  const pkgDoc = await db.collection<RolePackage>('role_packages').doc(input.defaultAutoJoinPackageId).get();
+  if (!pkgDoc.exists || pkgDoc.data()?.tenantId !== tenant.id) {
+    throw new ApiError(404, 'ROLE_PACKAGE_NOT_FOUND', 'Selected default auto-join role package not found.');
+  }
+
+  const currentCfg = await getOrInitMailSyncConfig(db, tenant);
+  const resolvedPassword = await resolveMailPassword(
+    db,
+    tenant.id,
+    normalizedDomain,
+    input.password,
+    input.useEnvSecret
+  );
+
+  const now = new Date().toISOString();
+  let smtpOk = false;
+  let imapOk = false;
+  let totalMessages: number | undefined = currentCfg.lastImapMessagesCount;
+  let unseenMessages: number | undefined = currentCfg.lastImapUnseenCount;
+  let nextAuthStatus = currentCfg.authStatus;
+  let lastError: string | undefined;
+
+  if (input.verifyConnection || (input.password && input.password.trim().length > 0) || input.useEnvSecret) {
+    if (!resolvedPassword) {
+      throw new ApiError(
+        400,
+        'MAIL_PASSWORD_REQUIRED',
+        'Enter the official SMTP/IMAP mailbox password to verify authentication.'
+      );
+    }
+    try {
+      const verifySmtpFn = deps.verifySmtp || defaultVerifySmtp;
+      await verifySmtpFn({
+        host: input.smtpHost.trim(),
+        port: input.smtpPort,
+        secure: input.smtpSecure,
+        user: input.authUsername.trim(),
+        pass: resolvedPassword,
+      });
+      smtpOk = true;
+
+      const verifyImapFn = deps.verifyAndCheckImap || defaultVerifyAndCheckImap;
+      const imapStats = await verifyImapFn({
+        host: input.imapHost.trim(),
+        port: input.imapPort,
+        secure: input.imapSecure,
+        user: input.authUsername.trim(),
+        pass: resolvedPassword,
+      });
+      imapOk = true;
+      totalMessages = imapStats.totalMessages;
+      unseenMessages = imapStats.unseenMessages;
+      nextAuthStatus = 'VERIFIED';
+    } catch (err) {
+      nextAuthStatus = 'AUTH_ERROR';
+      lastError = err instanceof Error ? err.message : 'Mail server authentication failed';
+      throw new ApiError(400, 'MAIL_AUTH_FAILED', lastError);
+    }
+  }
+
+  if (resolvedPassword && ((input.password && input.password.trim().length > 0) || input.useEnvSecret)) {
+    const whSecretDoc = await db.collection<{ secretHex: string }>('webhook_secrets').doc(tenant.id).get();
+    if (!whSecretDoc.exists || !whSecretDoc.data()?.secretHex) {
+      throw new ApiError(500, 'TENANT_KEY_MISSING');
+    }
+    const encryptedPassword = encryptTenantSecret(whSecretDoc.data()!.secretHex, tenant.id, resolvedPassword);
+    await db.collection<MailSecretDoc>('mail_configs').doc(tenant.id).set({
+      tenantId: tenant.id,
+      encryptedPassword,
+      updatedAt: now,
+      updatedByUid: actorUid,
+    });
+  }
+
+  const nextCfg: MailSyncConfigPublic = {
+    id: tenant.id,
+    tenantId: tenant.id,
+    officialDomain: normalizedDomain,
+    senderEmail: normalizedSender,
+    senderName: input.senderName.trim(),
+    smtpHost: input.smtpHost.trim(),
+    smtpPort: input.smtpPort,
+    smtpSecure: input.smtpSecure,
+    imapHost: input.imapHost.trim(),
+    imapPort: input.imapPort,
+    imapSecure: input.imapSecure,
+    authUsername: input.authUsername.trim(),
+    hasSavedCredentials: Boolean(resolvedPassword || currentCfg.hasSavedCredentials),
+    authStatus: nextAuthStatus,
+    lastVerifiedAt: smtpOk && imapOk ? now : currentCfg.lastVerifiedAt,
+    lastSyncAt: imapOk ? now : currentCfg.lastSyncAt,
+    lastImapMessagesCount: totalMessages,
+    lastImapUnseenCount: unseenMessages,
+    lastError,
+    domainAutoJoinEnabled: input.domainAutoJoinEnabled,
+    defaultAutoJoinPackageId: input.defaultAutoJoinPackageId,
+    notifyOnAccountCreated: input.notifyOnAccountCreated,
+    notifyOnPendingRgm: input.notifyOnPendingRgm,
+    notifyOnRgmDecision: input.notifyOnRgmDecision,
+    notifyOnGuardrailPause: input.notifyOnGuardrailPause,
+    updatedAt: now,
+    ownerUid: tenant.ownerUid,
+    memberUids: tenant.memberUids,
+  };
+
+  await db.collection<MailSyncConfigPublic>('mail_sync_configs').doc(tenant.id).set(nextCfg);
+  await db.collection<Tenant>('tenants').doc(tenant.id).update({
+    officialDomain: normalizedDomain,
+  });
+
+  await appendAuditLog(db, {
+    tenantId: tenant.id,
+    actorUid,
+    actorRole: 'REGIONAL_GM',
+    actionType: smtpOk && imapOk ? 'OFFICIAL_MAIL_AUTHENTICATED' : 'OFFICIAL_MAIL_POLICY_UPDATED',
+    entityType: 'mail_sync_config',
+    entityId: tenant.id,
+    summaryEn:
+      smtpOk && imapOk
+        ? `Authenticated official SMTP/IMAP mail (${normalizedSender}) for @${normalizedDomain}; inbox synced (${totalMessages ?? 0} messages).`
+        : `Updated official domain auto-sync policy for @${normalizedDomain} (auto-join=${input.domainAutoJoinEnabled}).`,
+    summaryAr:
+      smtpOk && imapOk
+        ? `تم توثيق خادم البريد الرسمي (${normalizedSender}) لنطاق @${normalizedDomain} ومزامنة الصندوق.`
+        : `تم تحديث سياسة مزامنة النطاق الرسمي @${normalizedDomain}.`,
+    mfaVerified: false,
+    ownerUid: tenant.ownerUid,
+    memberUids: tenant.memberUids,
+  });
+
+  return {
+    config: nextCfg,
+    verification: { smtpOk, imapOk, totalMessages, unseenMessages },
+  };
+}
+
+export async function dispatchGovernanceNotification(
+  db: DbAdapter,
+  tenant: Tenant,
+  params: {
+    eventType: MailNotificationEventType;
+    recipientEmails: string[];
+    subject: string;
+    textBody: string;
+    htmlBody: string;
+    triggeredByUid: string;
+  },
+  deps: MailTransportDeps = {}
+): Promise<MailNotificationLog> {
+  const cfg = await getOrInitMailSyncConfig(db, tenant);
+  const now = new Date().toISOString();
+  const logId = `mail_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+  const cleanRecipients = Array.from(
+    new Set(params.recipientEmails.map((e) => e.trim().toLowerCase()).filter(Boolean))
+  );
+
+  const buildLog = (
+    status: MailNotificationLog['status'],
+    extra: { providerMessageId?: string; errorDetail?: string } = {}
+  ): MailNotificationLog => ({
+    id: logId,
+    tenantId: tenant.id,
+    recipientEmails: cleanRecipients,
+    subject: params.subject,
+    eventType: params.eventType,
+    status,
+    providerMessageId: extra.providerMessageId,
+    errorDetail: extra.errorDetail,
+    triggeredByUid: params.triggeredByUid,
+    createdAt: now,
+    ownerUid: tenant.ownerUid,
+    memberUids: tenant.memberUids,
+  });
+
+  if (cleanRecipients.length === 0) {
+    const log = buildLog('SKIPPED_UNCONFIGURED', { errorDetail: 'No target recipient email addresses.' });
+    await db.collection<MailNotificationLog>('mail_notifications').doc(logId).set(log);
+    return log;
+  }
+
+  const password = await resolveMailPassword(db, tenant.id, cfg.officialDomain);
+  if (!password || cfg.authStatus === 'UNCONFIGURED') {
+    const log = buildLog('SKIPPED_UNCONFIGURED', {
+      errorDetail: 'Official SMTP credentials have not been verified in RGM Mail Auth yet.',
+    });
+    await db.collection<MailNotificationLog>('mail_notifications').doc(logId).set(log);
+    return log;
+  }
+
+  try {
+    const sendFn = deps.sendSmtp || defaultSendSmtp;
+    const sent = await sendFn(
+      {
+        host: cfg.smtpHost,
+        port: cfg.smtpPort,
+        secure: cfg.smtpSecure,
+        user: cfg.authUsername,
+        pass: password,
+      },
+      {
+        from: `"${cfg.senderName}" <${cfg.senderEmail}>`,
+        to: cleanRecipients,
+        subject: params.subject,
+        text: params.textBody,
+        html: params.htmlBody,
+      }
+    );
+    const log = buildLog('SENT', { providerMessageId: sent.messageId });
+    await db.collection<MailNotificationLog>('mail_notifications').doc(logId).set(log);
+    return log;
+  } catch (err) {
+    const log = buildLog('FAILED', {
+      errorDetail: err instanceof Error ? err.message : 'SMTP delivery failed',
+    });
+    await db.collection<MailNotificationLog>('mail_notifications').doc(logId).set(log);
+    return log;
+  }
+}
+
+export async function getSuperAdminRecipients(db: DbAdapter, tenant: Tenant, mailCfg?: MailSyncConfigPublic): Promise<string[]> {
+  const memSnap = await db.collection<Membership>('memberships').where('tenantId', '==', tenant.id).limit(50).get();
+  const emails = memSnap.docs
+    .map((d) => d.data()!)
+    .filter((m) => m.role === 'REGIONAL_GM' && m.status !== 'SUSPENDED' && m.email)
+    .map((m) => m.email!.toLowerCase());
+  if (mailCfg?.senderEmail) emails.push(mailCfg.senderEmail.toLowerCase());
+  return Array.from(new Set(emails));
+}
+
+export async function syncOfficialDomainAndInbox(
+  db: DbAdapter,
+  tenant: Tenant,
+  membership: Membership,
+  actorUid: string,
+  options: { testRecipientEmail?: string },
+  deps: MailTransportDeps = {}
+) {
+  assertSuperAdminRgm(membership);
+  const cfg = await getOrInitMailSyncConfig(db, tenant);
+  const now = new Date().toISOString();
+
+  const memSnap = await db.collection<Membership>('memberships').where('tenantId', '==', tenant.id).limit(50).get();
+  let matchedOfficialCount = 0;
+  for (const doc of memSnap.docs) {
+    const mem = doc.data()!;
+    if (isOfficialEmailForDomain(mem.email, cfg.officialDomain)) {
+      matchedOfficialCount += 1;
+      if (!mem.autoSyncedDomain) {
+        await db.collection<Membership>('memberships').doc(mem.id).update({
+          autoSyncedDomain: true,
+          updatedAt: now,
+        });
+      }
+    }
+  }
+
+  let imapStats: { totalMessages: number; unseenMessages: number } | null = null;
+  const password = await resolveMailPassword(db, tenant.id, cfg.officialDomain);
+  if (password && cfg.authStatus === 'VERIFIED') {
+    const checkImap = deps.verifyAndCheckImap || defaultVerifyAndCheckImap;
+    imapStats = await checkImap({
+      host: cfg.imapHost,
+      port: cfg.imapPort,
+      secure: cfg.imapSecure,
+      user: cfg.authUsername,
+      pass: password,
+    });
+    await db.collection<MailSyncConfigPublic>('mail_sync_configs').doc(tenant.id).update({
+      lastSyncAt: now,
+      lastImapMessagesCount: imapStats.totalMessages,
+      lastImapUnseenCount: imapStats.unseenMessages,
+      updatedAt: now,
+    });
+  }
+
+  let testMailLog: MailNotificationLog | null = null;
+  if (options.testRecipientEmail && options.testRecipientEmail.trim().length > 3) {
+    testMailLog = await dispatchGovernanceNotification(
+      db,
+      tenant,
+      {
+        eventType: 'SMTP_TEST',
+        recipientEmails: [options.testRecipientEmail.trim()],
+        subject: `[${tenant.nameEn}] Official Domain Notification Sync Verified (@${cfg.officialDomain})`,
+        textBody: `Authenticated official notification dispatch from ${cfg.senderEmail} for ${tenant.nameEn}.\nMatched official domain accounts: ${matchedOfficialCount}.`,
+        htmlBody: `<p>Authenticated official notification dispatch from <strong>${cfg.senderEmail}</strong> for <strong>${tenant.nameEn}</strong>.</p><p>Official domain: <code>@${cfg.officialDomain}</code> &bull; Matched accounts: <strong>${matchedOfficialCount}</strong>.</p>`,
+        triggeredByUid: actorUid,
+      },
+      deps
+    );
+  }
+
+  await appendAuditLog(db, {
+    tenantId: tenant.id,
+    actorUid,
+    actorRole: 'REGIONAL_GM',
+    actionType: 'OFFICIAL_DOMAIN_SYNC_RUN',
+    entityType: 'mail_sync_config',
+    entityId: tenant.id,
+    summaryEn: `Synced @${cfg.officialDomain}: ${matchedOfficialCount} official accounts${imapStats ? `, IMAPS INBOX=${imapStats.totalMessages} (${imapStats.unseenMessages} unseen)` : ''}.`,
+    summaryAr: `مزامنة النطاق الرسمي @${cfg.officialDomain}: ${matchedOfficialCount} حساب رسمي.`,
+    mfaVerified: false,
+    ownerUid: tenant.ownerUid,
+    memberUids: tenant.memberUids,
+  });
+
+  const refreshed = await getOrInitMailSyncConfig(db, tenant);
+  return {
+    config: refreshed,
+    matchedOfficialCount,
+    imapStats,
+    testMailLog,
+  };
+}

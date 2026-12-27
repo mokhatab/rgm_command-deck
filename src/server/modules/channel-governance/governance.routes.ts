@@ -2,6 +2,7 @@ import { Router, type RequestHandler } from 'express';
 import { z } from 'zod';
 import type { DbAdapter } from '../../core/dbTypes';
 import { asyncHandler, paramStr, parseBody } from '../../core/httpUtils';
+import type { MailTransportDeps } from '../mail/mail.service';
 import {
   decideChannelRestriction,
   enrollTotpMfa,
@@ -13,8 +14,9 @@ export function createGovernanceRouter(deps: {
   db: DbAdapter;
   requireAuth: RequestHandler;
   requireTenant: RequestHandler;
+  mailTransport?: MailTransportDeps;
 }) {
-  const { db, requireAuth, requireTenant } = deps;
+  const { db, requireAuth, requireTenant, mailTransport } = deps;
   const router = Router();
 
   router.post(
@@ -66,7 +68,8 @@ export function createGovernanceRouter(deps: {
         req.tenant!,
         req.membership!,
         req.identity!.uid,
-        data
+        data,
+        mailTransport
       );
       res.status(201).json(result);
     })
@@ -90,7 +93,8 @@ export function createGovernanceRouter(deps: {
         req.membership!,
         req.identity!.uid,
         paramStr(req.params.id),
-        data
+        data,
+        mailTransport
       );
       res.json(result);
     })

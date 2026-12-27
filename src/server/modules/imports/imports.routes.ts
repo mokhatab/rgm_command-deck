@@ -5,6 +5,7 @@ import type { ImportType } from '../../../shared/types';
 import type { AuthedRequest } from '../../core/authMiddleware';
 import type { DbAdapter } from '../../core/dbTypes';
 import { ApiError, asyncHandler, paramStr, parseBody } from '../../core/httpUtils';
+import { assertPackagePermission, assertPropertyAccess } from '../../core/permissions';
 import {
   ingestSignedWebhook,
   processImportBatch,
@@ -27,6 +28,7 @@ export function createImportsRouter(deps: {
     requireAuth,
     requireTenant,
     asyncHandler(async (req, res) => {
+      assertPackagePermission(req.membership!, 'canImportData');
       const importType = paramStr(req.params.type) as ImportType;
       if (!VALID_IMPORT_TYPES.has(importType)) {
         throw new ApiError(400, 'INVALID_IMPORT_TYPE', `Allowed: ${Array.from(VALID_IMPORT_TYPES).join(', ')}`);
@@ -39,6 +41,7 @@ export function createImportsRouter(deps: {
         xlsxBase64: z.string().optional(),
       });
       const data = parseBody(schema, req.body);
+      assertPropertyAccess(req.membership!, data.propertyId);
       const tenant = req.tenant!;
       const result = await processImportBatch(db, {
         tenantId: tenant.id,
@@ -62,6 +65,7 @@ export function createImportsRouter(deps: {
     requireAuth,
     requireTenant,
     asyncHandler(async (req, res) => {
+      assertPackagePermission(req.membership!, 'canImportData');
       const data = parseBody(z.object({ status: z.enum(['REPROCESSED', 'DISMISSED']) }), req.body);
       const result = await resolveQuarantineRow(
         db,
@@ -78,6 +82,7 @@ export function createImportsRouter(deps: {
     requireAuth,
     requireTenant,
     asyncHandler(async (req, res) => {
+      assertPackagePermission(req.membership!, 'canManageWebhooks');
       const signed = await signWebhookTestPayload(db, req.tenant!.id, req.body);
       res.json(signed);
     })

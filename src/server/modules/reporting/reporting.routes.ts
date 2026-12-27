@@ -44,7 +44,7 @@ export function createReportingRouter(deps: {
     asyncHandler(async (req, res) => {
       const curRaw = String(req.query.currency || req.tenant!.baseCurrency || 'EGP').toUpperCase();
       const reportingCurrency = (['EGP', 'USD', 'EUR'].includes(curRaw) ? curRaw : 'EGP') as CurrencyCode;
-      const report = await buildCommandCenterReport(db, req.tenant!.id, reportingCurrency);
+      const report = await buildCommandCenterReport(db, req.tenant!.id, reportingCurrency, req.membership);
       res.json(report);
     })
   );

@@ -1,6 +1,13 @@
 import crypto from 'node:crypto';
 import { evaluateSpecialRate } from '../../../shared/engine';
 import { parseMajorStringToMinor } from '../../../shared/money';
+import {
+  buildDefaultRolePackageDocs,
+  DEFAULT_ROLE_PACKAGES,
+  isOfficialEmailForDomain,
+  resolveEffectivePermissions,
+  sanitizePermissionsForBaseRole,
+} from '../../../shared/rolePackages';
 import type {
   AuditLog,
   Channel,
@@ -11,12 +18,16 @@ import type {
   ImportBatch,
   ImportQuarantineRow,
   LeadAccount,
+  MailNotificationLog,
+  MailSyncConfigPublic,
   MarketPlaybook,
   Membership,
   Pipeline,
   Property,
   RatePlan,
   RoleCode,
+  RolePackage,
+  RolePermissions,
   Tenant,
   WorkflowRun,
   WorkflowStepLog,
@@ -24,7 +35,14 @@ import type {
 import type { VerifiedIdentity } from '../../core/authMiddleware';
 import type { DbAdapter } from '../../core/dbTypes';
 import { ApiError } from '../../core/httpUtils';
+import { assertPackagePermission, assertSuperAdminRgm, hasPropertyAccess } from '../../core/permissions';
 import { appendAuditLog } from '../audit/audit.service';
+import {
+  buildDefaultMailSyncConfig,
+  dispatchGovernanceNotification,
+  getOrInitMailSyncConfig,
+  type MailTransportDeps,
+} from '../mail/mail.service';
 
 export interface WebhookSecretDoc {
   tenantId: string;
@@ -38,6 +56,27 @@ interface MfaEnrollmentDoc {
   verified: boolean;
   lastVerifiedAt?: string;
 }
+
+const TENANT_MEMBER_SCOPED_COLLECTIONS = [
+  'properties',
+  'memberships',
+  'role_packages',
+  'fx_rates',
+  'channels',
+  'pipelines',
+  'rate_plans',
+  'conflict_cases',
+  'channel_restriction_requests',
+  'market_playbooks',
+  'workflow_runs',
+  'workflow_step_logs',
+  'leads_accounts',
+  'import_batches',
+  'import_quarantine_rows',
+  'audit_logs',
+  'mail_sync_configs',
+  'mail_notifications',
+] as const;
 
 export async function bootstrapTenantPortfolio(
   db: DbAdapter,
@@ -73,6 +112,7 @@ export async function bootstrapTenantPortfolio(
     nameEn: customNameEn?.trim() || 'Retal View Hotels & Resorts',
     nameAr: customNameAr?.trim() || 'مجموعة فنادق ومنتجعات ريتال فيو',
     baseCurrency: 'EGP',
+    officialDomain: 'retalviewgroup.com',
     webhookSigningKeyHint: `hmac_${secretHex.slice(0, 8)}...`,
     ownerUid: identity.uid,
     memberUids,
@@ -147,13 +187,21 @@ export async function bootstrapTenantPortfolio(
     await db.collection<Property>('properties').doc(prop.id).set(prop);
   }
 
+  const rgmDefault = DEFAULT_ROLE_PACKAGES.REGIONAL_GM;
   const membership: Membership = {
     id: `${tenantId}_${identity.uid}`,
     tenantId,
     uid: identity.uid,
+    email: identity.email?.toLowerCase(),
     displayName: identity.name || identity.email || 'Regional GM',
     role: 'REGIONAL_GM',
+    rolePackageId: `${tenantId}_pkg_regional_gm`,
+    rolePackageNameEn: rgmDefault.nameEn,
+    rolePackageNameAr: rgmDefault.nameAr,
+    permissions: { ...rgmDefault.permissions },
     propertyIds: [propCairo.id, propRedSea.id, propAlex.id],
+    status: 'ACTIVE',
+    autoSyncedDomain: isOfficialEmailForDomain(identity.email, tenant.officialDomain),
     mfaEnrolled: false,
     ownerUid: identity.uid,
     memberUids,
@@ -637,6 +685,15 @@ export async function bootstrapTenantPortfolio(
     await db.collection<LeadAccount>('leads_accounts').doc(lead.id).set(lead);
   }
 
+  const defaultRolePackages = buildDefaultRolePackageDocs(tenantId, identity.uid, memberUids, now);
+  for (const pkg of defaultRolePackages) {
+    await db.collection<RolePackage>('role_packages').doc(pkg.id).set(pkg);
+  }
+
+  const defaultMailCfg = buildDefaultMailSyncConfig(tenant, now);
+  defaultMailCfg.hasSavedCredentials = Boolean(process.env.MAIL_PASSWORD);
+  await db.collection<MailSyncConfigPublic>('mail_sync_configs').doc(tenantId).set(defaultMailCfg);
+
   await appendAuditLog(db, {
     tenantId,
     actorUid: identity.uid,
@@ -644,39 +701,297 @@ export async function bootstrapTenantPortfolio(
     actionType: 'TENANT_PORTFOLIO_BOOTSTRAPPED',
     entityType: 'tenant',
     entityId: tenantId,
-    summaryEn: `Initialized 3-property portfolio (${tenant.nameEn}) with 5 market playbooks and FX snapshots.`,
-    summaryAr: `تمت تهيئة محفظة ٣ فنادق (${tenant.nameAr}) مع ٥ خطط توسع ولقطات أسعار الصرف.`,
+    summaryEn: `Initialized 3-property portfolio (${tenant.nameEn}) with 4 role packages, 5 market playbooks, and FX snapshots.`,
+    summaryAr: `تمت تهيئة محفظة ٣ فنادق (${tenant.nameAr}) مع ٤ حزم أدوار و٥ خطط توسع ولقطات أسعار الصرف.`,
     mfaVerified: false,
     ownerUid: identity.uid,
     memberUids,
-    afterSnapshot: { propertyCount: 3, playbookCount: 5, conflictId },
+    afterSnapshot: { propertyCount: 3, rolePackageCount: 4, playbookCount: 5, conflictId },
   });
 
   return { tenant, seeded: true };
 }
 
-export async function getWorkspaceSnapshot(db: DbAdapter, uid: string, requestedTenantId?: string) {
-  const memSnap = await db.collection<Membership>('memberships').where('uid', '==', uid).limit(20).get();
-  const allMemberships = memSnap.docs.map((d) => d.data()!);
-
-  if (allMemberships.length === 0) {
-    return { initialized: false, tenants: [], mfaEnrolled: false };
+export async function ensureTenantRolePackages(db: DbAdapter, tenant: Tenant): Promise<RolePackage[]> {
+  const snap = await db.collection<RolePackage>('role_packages').where('tenantId', '==', tenant.id).limit(50).get();
+  const existing = snap.docs.map((d) => d.data()!);
+  const existingKeys = new Set(existing.map((p) => p.key));
+  const defaults = buildDefaultRolePackageDocs(
+    tenant.id,
+    tenant.ownerUid,
+    tenant.memberUids,
+    new Date().toISOString()
+  );
+  for (const defPkg of defaults) {
+    if (!existingKeys.has(defPkg.key)) {
+      await db.collection<RolePackage>('role_packages').doc(defPkg.id).set(defPkg);
+      existing.push(defPkg);
+    }
   }
+  return existing.sort((a, b) => Number(b.isSuperAdmin) - Number(a.isSuperAdmin) || a.nameEn.localeCompare(b.nameEn));
+}
 
-  const activeMembership =
-    (requestedTenantId ? allMemberships.find((m) => m.tenantId === requestedTenantId) : undefined) ||
-    allMemberships[0];
-
-  const tenantId = activeMembership.tenantId;
+export async function syncTenantMemberUids(
+  db: DbAdapter,
+  tenantId: string,
+  nextMemberUids?: string[]
+): Promise<string[]> {
   const tenantDoc = await db.collection<Tenant>('tenants').doc(tenantId).get();
   if (!tenantDoc.exists || !tenantDoc.data()) {
     throw new ApiError(404, 'TENANT_NOT_FOUND');
   }
+  const tenant = tenantDoc.data()!;
+  let resolvedUids = nextMemberUids;
+  if (!resolvedUids) {
+    const memSnap = await db.collection<Membership>('memberships').where('tenantId', '==', tenantId).limit(100).get();
+    const activeUids = memSnap.docs
+      .map((d) => d.data()!)
+      .filter((m) => m.status !== 'SUSPENDED' && m.uid && !m.uid.startsWith('pending_'))
+      .map((m) => m.uid);
+    resolvedUids = Array.from(new Set([tenant.ownerUid, ...activeUids]));
+  } else {
+    resolvedUids = Array.from(new Set([tenant.ownerUid, ...resolvedUids.filter(Boolean)]));
+  }
 
-  const mfaDoc = await db.collection<MfaEnrollmentDoc>('mfa_enrollments').doc(uid).get();
-  const mfaEnrolled = Boolean(mfaDoc.exists && mfaDoc.data()?.verified);
+  await db.collection<Tenant>('tenants').doc(tenantId).update({ memberUids: resolvedUids });
+
+  await Promise.all(
+    TENANT_MEMBER_SCOPED_COLLECTIONS.map(async (colName) => {
+      const colSnap = await db
+        .collection<{ id: string; memberUids?: string[] }>(colName)
+        .where('tenantId', '==', tenantId)
+        .limit(300)
+        .get();
+      await Promise.all(
+        colSnap.docs.map((d) =>
+          db.collection<{ memberUids: string[] }>(colName).doc(d.id).update({ memberUids: resolvedUids! })
+        )
+      );
+    })
+  );
+
+  return resolvedUids;
+}
+
+export async function resolveOrSyncMemberForIdentity(
+  db: DbAdapter,
+  identity: VerifiedIdentity,
+  requestedTenantId?: string,
+  mailTransport?: MailTransportDeps
+): Promise<{ tenant: Tenant; membership: Membership } | null> {
+  let membership: Membership | undefined;
+  if (requestedTenantId) {
+    const memDoc = await db
+      .collection<Membership>('memberships')
+      .doc(`${requestedTenantId}_${identity.uid}`)
+      .get();
+    if (memDoc.exists) {
+      membership = memDoc.data();
+    }
+  } else {
+    const snap = await db.collection<Membership>('memberships').where('uid', '==', identity.uid).limit(10).get();
+    membership = snap.docs[0]?.data();
+  }
+
+  const normalizedEmail = identity.email?.trim().toLowerCase();
+  const canVerifyEmail = Boolean(normalizedEmail && identity.emailVerified !== false);
+
+  // 1) Check pending RGM-created account invite matching verified Google email
+  if (!membership && canVerifyEmail && normalizedEmail) {
+    const inviteSnap = await db
+      .collection<Membership>('memberships')
+      .where('email', '==', normalizedEmail)
+      .limit(10)
+      .get();
+    const matchedInvite = inviteSnap.docs
+      .map((d) => d.data()!)
+      .find((m) => (!requestedTenantId || m.tenantId === requestedTenantId));
+
+    if (matchedInvite) {
+      if (matchedInvite.status === 'SUSPENDED') {
+        const tenantDoc = await db.collection<Tenant>('tenants').doc(matchedInvite.tenantId).get();
+        if (tenantDoc.exists && tenantDoc.data()) {
+          return { tenant: tenantDoc.data()!, membership: matchedInvite };
+        }
+      }
+      const tenantDoc = await db.collection<Tenant>('tenants').doc(matchedInvite.tenantId).get();
+      if (tenantDoc.exists && tenantDoc.data()) {
+        const tenant = tenantDoc.data()!;
+        const now = new Date().toISOString();
+        const activeId = `${tenant.id}_${identity.uid}`;
+        const nextMemberUids = Array.from(new Set([...tenant.memberUids, identity.uid]));
+        const claimed: Membership = {
+          ...matchedInvite,
+          id: activeId,
+          uid: identity.uid,
+          email: normalizedEmail,
+          displayName: identity.name || matchedInvite.displayName,
+          status: 'ACTIVE',
+          autoSyncedDomain: isOfficialEmailForDomain(normalizedEmail, tenant.officialDomain),
+          memberUids: nextMemberUids,
+          updatedAt: now,
+        };
+        await db.collection<Membership>('memberships').doc(activeId).set(claimed);
+        if (matchedInvite.id !== activeId) {
+          await db.collection<Membership>('memberships').doc(matchedInvite.id).delete();
+        }
+        await syncTenantMemberUids(db, tenant.id, nextMemberUids);
+        const refreshedTenant = (await db.collection<Tenant>('tenants').doc(tenant.id).get()).data()!;
+
+        await appendAuditLog(db, {
+          tenantId: tenant.id,
+          actorUid: identity.uid,
+          actorRole: claimed.role,
+          actionType: 'MEMBER_ACCOUNT_ACTIVATED',
+          entityType: 'membership',
+          entityId: activeId,
+          summaryEn: `Verified login activated invited role account ${normalizedEmail} (${claimed.rolePackageNameEn || claimed.role}).`,
+          summaryAr: `تم تفعيل الحساب المضاف ${normalizedEmail} تلقائياً بحزمة ${claimed.rolePackageNameAr || claimed.role}.`,
+          mfaVerified: false,
+          ownerUid: tenant.ownerUid,
+          memberUids: refreshedTenant.memberUids,
+        });
+
+        const mailCfg = await getOrInitMailSyncConfig(db, refreshedTenant);
+        if (mailCfg.notifyOnAccountCreated) {
+          await dispatchGovernanceNotification(
+            db,
+            refreshedTenant,
+            {
+              eventType: 'DOMAIN_AUTO_SYNC',
+              recipientEmails: [normalizedEmail],
+              subject: `[${refreshedTenant.nameEn}] Workspace Account Activated (${claimed.rolePackageNameEn || claimed.role})`,
+              textBody: `Your RGM Command Deck role account (${claimed.rolePackageNameEn || claimed.role}) for ${refreshedTenant.nameEn} is now active and synced.`,
+              htmlBody: `<p>Your <strong>RGM Command Deck</strong> role account for <strong>${refreshedTenant.nameEn}</strong> is now active and synced.</p><p>Role Package: <strong>${claimed.rolePackageNameEn || claimed.role}</strong></p>`,
+              triggeredByUid: identity.uid,
+            },
+            mailTransport
+          );
+        }
+        return { tenant: refreshedTenant, membership: claimed };
+      }
+    }
+  }
+
+  // 2) Official Domain Auto-Join for unlisted @retalviewgroup.com (when enabled by RGM Super Admin)
+  if (!membership && canVerifyEmail && normalizedEmail) {
+    const emailDomain = normalizedEmail.split('@')[1];
+    const autoJoinSnap = await db
+      .collection<MailSyncConfigPublic>('mail_sync_configs')
+      .where('domainAutoJoinEnabled', '==', true)
+      .limit(20)
+      .get();
+    const matchedCfg = autoJoinSnap.docs
+      .map((d) => d.data()!)
+      .find(
+        (cfg) =>
+          cfg.officialDomain.trim().toLowerCase() === emailDomain &&
+          (!requestedTenantId || cfg.tenantId === requestedTenantId)
+      );
+
+    if (matchedCfg) {
+      const tenantDoc = await db.collection<Tenant>('tenants').doc(matchedCfg.tenantId).get();
+      if (tenantDoc.exists && tenantDoc.data()) {
+        const tenant = tenantDoc.data()!;
+        const packages = await ensureTenantRolePackages(db, tenant);
+        const chosenPkg =
+          packages.find((p) => p.id === matchedCfg.defaultAutoJoinPackageId && !p.isSuperAdmin) ||
+          packages.find((p) => p.key === 'SALES_MANAGER') ||
+          packages[0];
+
+        const now = new Date().toISOString();
+        const activeId = `${tenant.id}_${identity.uid}`;
+        const nextMemberUids = Array.from(new Set([...tenant.memberUids, identity.uid]));
+        const createdMem: Membership = {
+          id: activeId,
+          tenantId: tenant.id,
+          uid: identity.uid,
+          email: normalizedEmail,
+          displayName: identity.name || normalizedEmail.split('@')[0],
+          role: chosenPkg.isSuperAdmin ? 'SALES_MANAGER' : chosenPkg.baseRole,
+          rolePackageId: chosenPkg.id,
+          rolePackageNameEn: chosenPkg.nameEn,
+          rolePackageNameAr: chosenPkg.nameAr,
+          permissions: sanitizePermissionsForBaseRole(
+            chosenPkg.isSuperAdmin ? 'SALES_MANAGER' : chosenPkg.baseRole,
+            chosenPkg.permissions
+          ),
+          propertyIds: [],
+          status: 'ACTIVE',
+          invitedByUid: tenant.ownerUid,
+          autoSyncedDomain: true,
+          mfaEnrolled: false,
+          ownerUid: tenant.ownerUid,
+          memberUids: nextMemberUids,
+          updatedAt: now,
+        };
+        await db.collection<Membership>('memberships').doc(activeId).set(createdMem);
+        await syncTenantMemberUids(db, tenant.id, nextMemberUids);
+        const refreshedTenant = (await db.collection<Tenant>('tenants').doc(tenant.id).get()).data()!;
+
+        await appendAuditLog(db, {
+          tenantId: tenant.id,
+          actorUid: identity.uid,
+          actorRole: createdMem.role,
+          actionType: 'OFFICIAL_DOMAIN_AUTO_JOINED',
+          entityType: 'membership',
+          entityId: activeId,
+          summaryEn: `Auto-synced official @${emailDomain} account ${normalizedEmail} under ${chosenPkg.nameEn}.`,
+          summaryAr: `تمت المزامنة التلقائية لحساب النطاق الرسمي @${emailDomain} (${normalizedEmail}) بحزمة ${chosenPkg.nameAr}.`,
+          mfaVerified: false,
+          ownerUid: tenant.ownerUid,
+          memberUids: refreshedTenant.memberUids,
+        });
+
+        await dispatchGovernanceNotification(
+          db,
+          refreshedTenant,
+          {
+            eventType: 'DOMAIN_AUTO_SYNC',
+            recipientEmails: [normalizedEmail, matchedCfg.senderEmail],
+            subject: `[${refreshedTenant.nameEn}] Official Domain Auto-Sync Joined (${normalizedEmail})`,
+            textBody: `${normalizedEmail} verified via Google on official domain @${emailDomain} and auto-synced to ${refreshedTenant.nameEn} (${chosenPkg.nameEn}).`,
+            htmlBody: `<p><strong>${normalizedEmail}</strong> verified via official domain <code>@${emailDomain}</code> and auto-synced to <strong>${refreshedTenant.nameEn}</strong>.</p><p>Assigned Package: <strong>${chosenPkg.nameEn}</strong></p>`,
+            triggeredByUid: identity.uid,
+          },
+          mailTransport
+        );
+
+        return { tenant: refreshedTenant, membership: createdMem };
+      }
+    }
+  }
+
+  if (!membership) return null;
+
+  const tenantDoc = await db.collection<Tenant>('tenants').doc(membership.tenantId).get();
+  if (!tenantDoc.exists || !tenantDoc.data()) return null;
+  return { tenant: tenantDoc.data()!, membership };
+}
+
+export async function getWorkspaceSnapshot(
+  db: DbAdapter,
+  identity: VerifiedIdentity,
+  requestedTenantId?: string,
+  mailTransport?: MailTransportDeps
+) {
+  const resolved = await resolveOrSyncMemberForIdentity(db, identity, requestedTenantId, mailTransport);
+  if (!resolved) {
+    return { initialized: false, tenants: [], mfaEnrolled: false };
+  }
+
+  const { tenant, membership: activeMembership } = resolved;
+  if (activeMembership.status === 'SUSPENDED') {
+    throw new ApiError(403, 'ACCOUNT_SUSPENDED', 'Your tenant role account has been suspended by the RGM Super Admin.');
+  }
+
+  const tenantId = tenant.id;
+  const effectivePermissions = resolveEffectivePermissions(activeMembership);
 
   const [
+    rolePackages,
+    mailSyncConfig,
+    mfaDoc,
     propsSnap,
     fxSnap,
     channelsSnap,
@@ -692,7 +1007,11 @@ export async function getWorkspaceSnapshot(db: DbAdapter, uid: string, requested
     quarantineSnap,
     auditsSnap,
     tenantMembersSnap,
+    mailLogsSnap,
   ] = await Promise.all([
+    ensureTenantRolePackages(db, tenant),
+    getOrInitMailSyncConfig(db, tenant),
+    db.collection<MfaEnrollmentDoc>('mfa_enrollments').doc(identity.uid).get(),
     db.collection<Property>('properties').where('tenantId', '==', tenantId).limit(50).get(),
     db.collection<FxRate>('fx_rates').where('tenantId', '==', tenantId).limit(50).get(),
     db.collection<Channel>('channels').where('tenantId', '==', tenantId).limit(100).get(),
@@ -707,30 +1026,363 @@ export async function getWorkspaceSnapshot(db: DbAdapter, uid: string, requested
     db.collection<ImportBatch>('import_batches').where('tenantId', '==', tenantId).limit(100).get(),
     db.collection<ImportQuarantineRow>('import_quarantine_rows').where('tenantId', '==', tenantId).limit(200).get(),
     db.collection<AuditLog>('audit_logs').where('tenantId', '==', tenantId).limit(200).get(),
-    db.collection<Membership>('memberships').where('tenantId', '==', tenantId).limit(50).get(),
+    db.collection<Membership>('memberships').where('tenantId', '==', tenantId).limit(100).get(),
+    effectivePermissions.canManageMailAuth
+      ? db.collection<MailNotificationLog>('mail_notifications').where('tenantId', '==', tenantId).limit(40).get()
+      : Promise.resolve({ docs: [], empty: true }),
   ]);
+
+  const mfaEnrolled = Boolean(mfaDoc.exists && mfaDoc.data()?.verified);
+  const filterProp = <T extends { propertyId: string }>(items: T[]) =>
+    items.filter((x) => hasPropertyAccess(activeMembership, x.propertyId));
+
+  const visibleProperties = propsSnap.docs
+    .map((d) => d.data()!)
+    .filter((p) => hasPropertyAccess(activeMembership, p.id));
+
+  const visibleRuns = filterProp(runsSnap.docs.map((d) => d.data()!)).sort((a, b) =>
+    b.startedAt.localeCompare(a.startedAt)
+  );
+  const visibleRunIds = new Set(visibleRuns.map((r) => r.id));
 
   return {
     initialized: true,
-    tenant: tenantDoc.data(),
+    tenant,
     membership: activeMembership,
-    memberships: tenantMembersSnap.docs.map((d) => d.data()!),
+    effectivePermissions,
+    rolePackages,
+    memberships: effectivePermissions.canManageRolePackages
+      ? tenantMembersSnap.docs.map((d) => d.data()!).sort((a, b) => a.displayName.localeCompare(b.displayName))
+      : [activeMembership],
+    mailSyncConfig: effectivePermissions.canManageMailAuth ? mailSyncConfig : undefined,
+    mailNotifications: effectivePermissions.canManageMailAuth
+      ? mailLogsSnap.docs.map((d) => d.data()!).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      : [],
     mfaEnrolled,
-    properties: propsSnap.docs.map((d) => d.data()!),
+    properties: visibleProperties,
     fxRates: fxSnap.docs.map((d) => d.data()!),
-    channels: channelsSnap.docs.map((d) => d.data()!),
-    pipelines: pipelinesSnap.docs.map((d) => d.data()!),
-    ratePlans: plansSnap.docs.map((d) => d.data()!),
-    conflicts: conflictsSnap.docs.map((d) => d.data()!).sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
-    restrictionRequests: reqsSnap.docs.map((d) => d.data()!),
+    channels: filterProp(channelsSnap.docs.map((d) => d.data()!)),
+    pipelines: filterProp(pipelinesSnap.docs.map((d) => d.data()!)),
+    ratePlans: filterProp(plansSnap.docs.map((d) => d.data()!)),
+    conflicts: filterProp(conflictsSnap.docs.map((d) => d.data()!)).sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt)
+    ),
+    restrictionRequests: filterProp(reqsSnap.docs.map((d) => d.data()!)),
     playbooks: playbooksSnap.docs.map((d) => d.data()!).sort((a, b) => a.nameEn.localeCompare(b.nameEn)),
-    workflowRuns: runsSnap.docs.map((d) => d.data()!).sort((a, b) => b.startedAt.localeCompare(a.startedAt)),
-    workflowStepLogs: stepsSnap.docs.map((d) => d.data()!).sort((a, b) => a.stepIndex - b.stepIndex),
-    leads: leadsSnap.docs.map((d) => d.data()!).sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
-    importBatches: batchesSnap.docs.map((d) => d.data()!).sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
-    quarantineRows: quarantineSnap.docs.map((d) => d.data()!),
-    auditLogs: auditsSnap.docs.map((d) => d.data()!).sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    workflowRuns: visibleRuns,
+    workflowStepLogs: stepsSnap.docs
+      .map((d) => d.data()!)
+      .filter((s) => visibleRunIds.has(s.runId))
+      .sort((a, b) => a.stepIndex - b.stepIndex),
+    leads: filterProp(leadsSnap.docs.map((d) => d.data()!)).sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt)
+    ),
+    importBatches: filterProp(batchesSnap.docs.map((d) => d.data()!)).sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt)
+    ),
+    quarantineRows: filterProp(quarantineSnap.docs.map((d) => d.data()!)),
+    auditLogs: effectivePermissions.canViewAuditLog
+      ? auditsSnap.docs.map((d) => d.data()!).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      : [],
   };
+}
+
+export async function createOrUpdateRolePackage(
+  db: DbAdapter,
+  tenant: Tenant,
+  membership: Membership,
+  actorUid: string,
+  input: {
+    key: string;
+    baseRole: Exclude<RoleCode, 'REGIONAL_GM'>;
+    nameEn: string;
+    nameAr: string;
+    descriptionEn: string;
+    descriptionAr: string;
+    permissions: Partial<RolePermissions>;
+  }
+): Promise<{ rolePackage: RolePackage }> {
+  assertSuperAdminRgm(membership);
+  const slug = input.key
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_]+/g, '_')
+    .slice(0, 48);
+  if (!slug || slug === 'REGIONAL_GM') {
+    throw new ApiError(400, 'INVALID_PACKAGE_KEY', 'Provide a non-reserved custom role package key.');
+  }
+  const now = new Date().toISOString();
+  const pkgId = `${tenant.id}_pkg_${slug.toLowerCase()}`;
+  const existingDoc = await db.collection<RolePackage>('role_packages').doc(pkgId).get();
+  if (existingDoc.exists && existingDoc.data()?.isSuperAdmin) {
+    throw new ApiError(403, 'SUPER_ADMIN_PACKAGE_LOCKED', 'REGIONAL_GM Super Admin package cannot be altered.');
+  }
+
+  const pkg: RolePackage = {
+    id: pkgId,
+    tenantId: tenant.id,
+    key: slug,
+    baseRole: input.baseRole,
+    nameEn: input.nameEn.trim(),
+    nameAr: input.nameAr.trim(),
+    descriptionEn: input.descriptionEn.trim(),
+    descriptionAr: input.descriptionAr.trim(),
+    isSystemDefault: existingDoc.data()?.isSystemDefault ?? false,
+    isSuperAdmin: false,
+    permissions: sanitizePermissionsForBaseRole(input.baseRole, input.permissions),
+    updatedAt: now,
+    ownerUid: tenant.ownerUid,
+    memberUids: tenant.memberUids,
+  };
+  await db.collection<RolePackage>('role_packages').doc(pkgId).set(pkg);
+
+  await appendAuditLog(db, {
+    tenantId: tenant.id,
+    actorUid,
+    actorRole: 'REGIONAL_GM',
+    actionType: 'ROLE_PACKAGE_SAVED',
+    entityType: 'role_package',
+    entityId: pkgId,
+    summaryEn: `RGM Super Admin saved role package ${pkg.nameEn} (${pkg.key} -> ${pkg.baseRole}).`,
+    summaryAr: `حفظ المدير الإقليمي حزمة الأدوار ${pkg.nameAr} (${pkg.key}).`,
+    mfaVerified: false,
+    ownerUid: tenant.ownerUid,
+    memberUids: tenant.memberUids,
+    afterSnapshot: { key: pkg.key, baseRole: pkg.baseRole, permissions: pkg.permissions },
+  });
+
+  return { rolePackage: pkg };
+}
+
+export async function createMemberAccount(
+  db: DbAdapter,
+  tenant: Tenant,
+  membership: Membership,
+  actorUid: string,
+  input: {
+    email: string;
+    displayName: string;
+    rolePackageId: string;
+    propertyIds: string[];
+    sendNotification?: boolean;
+  },
+  mailTransport?: MailTransportDeps
+): Promise<{ member: Membership; notificationLog?: MailNotificationLog }> {
+  assertSuperAdminRgm(membership);
+  const normalizedEmail = input.email.trim().toLowerCase();
+
+  const existingByEmail = await db
+    .collection<Membership>('memberships')
+    .where('email', '==', normalizedEmail)
+    .limit(10)
+    .get();
+  if (existingByEmail.docs.some((d) => d.data()?.tenantId === tenant.id)) {
+    throw new ApiError(409, 'MEMBER_ALREADY_EXISTS', `Account ${normalizedEmail} already exists in this tenant.`);
+  }
+
+  const packages = await ensureTenantRolePackages(db, tenant);
+  const chosenPkg = packages.find((p) => p.id === input.rolePackageId || p.key === input.rolePackageId);
+  if (!chosenPkg) {
+    throw new ApiError(404, 'ROLE_PACKAGE_NOT_FOUND');
+  }
+
+  const mailCfg = await getOrInitMailSyncConfig(db, tenant);
+  const now = new Date().toISOString();
+  const inviteHash = crypto.createHash('sha256').update(normalizedEmail).digest('hex').slice(0, 12);
+  const memberId = `${tenant.id}_invite_${inviteHash}`;
+
+  const cleanPropertyIds = chosenPkg.isSuperAdmin
+    ? []
+    : Array.from(new Set(input.propertyIds.filter(Boolean)));
+
+  const newMember: Membership = {
+    id: memberId,
+    tenantId: tenant.id,
+    uid: `pending_${inviteHash}`,
+    email: normalizedEmail,
+    displayName: input.displayName.trim(),
+    role: chosenPkg.baseRole,
+    rolePackageId: chosenPkg.id,
+    rolePackageNameEn: chosenPkg.nameEn,
+    rolePackageNameAr: chosenPkg.nameAr,
+    permissions: { ...chosenPkg.permissions },
+    propertyIds: cleanPropertyIds,
+    status: 'INVITED',
+    invitedByUid: actorUid,
+    autoSyncedDomain: isOfficialEmailForDomain(normalizedEmail, mailCfg.officialDomain),
+    mfaEnrolled: false,
+    ownerUid: tenant.ownerUid,
+    memberUids: tenant.memberUids,
+    updatedAt: now,
+  };
+  await db.collection<Membership>('memberships').doc(memberId).set(newMember);
+
+  await appendAuditLog(db, {
+    tenantId: tenant.id,
+    actorUid,
+    actorRole: 'REGIONAL_GM',
+    actionType: 'ROLE_ACCOUNT_CREATED',
+    entityType: 'membership',
+    entityId: memberId,
+    summaryEn: `RGM Super Admin created account ${normalizedEmail} with package ${chosenPkg.nameEn} (${cleanPropertyIds.length === 0 ? 'All Properties' : `${cleanPropertyIds.length} properties`}).`,
+    summaryAr: `أنشأ المدير الإقليمي حساب ${normalizedEmail} بحزمة ${chosenPkg.nameAr}.`,
+    mfaVerified: false,
+    ownerUid: tenant.ownerUid,
+    memberUids: tenant.memberUids,
+    afterSnapshot: { email: normalizedEmail, role: newMember.role, rolePackageId: chosenPkg.id },
+  });
+
+  let notificationLog: MailNotificationLog | undefined;
+  if (input.sendNotification !== false && mailCfg.notifyOnAccountCreated) {
+    notificationLog = await dispatchGovernanceNotification(
+      db,
+      tenant,
+      {
+        eventType: 'ROLE_ACCOUNT_CREATED',
+        recipientEmails: [normalizedEmail],
+        subject: `[${tenant.nameEn}] Your RGM Command Deck Role Account (${chosenPkg.nameEn})`,
+        textBody: [
+          `Hello ${newMember.displayName},`,
+          `The Regional GM Super Admin provisioned your role account on ${tenant.nameEn}.`,
+          `Role Package: ${chosenPkg.nameEn} (${newMember.role})`,
+          `Official Domain Sync: ${newMember.autoSyncedDomain ? 'Verified Official Domain' : 'Invited External Account'}`,
+          `Sign in with Google using ${normalizedEmail} to auto-activate your permissions.`,
+        ].join('\n'),
+        htmlBody: `<p>Hello <strong>${newMember.displayName}</strong>,</p><p>The Regional GM Super Admin provisioned your workspace account on <strong>${tenant.nameEn}</strong>.</p><ul><li><strong>Role Package:</strong> ${chosenPkg.nameEn}</li><li><strong>Official Domain Sync:</strong> ${newMember.autoSyncedDomain ? `@${mailCfg.officialDomain}` : 'Invited Account'}</li></ul><p>Sign in with Google using <code>${normalizedEmail}</code> to automatically activate and sync your workspace.</p>`,
+        triggeredByUid: actorUid,
+      },
+      mailTransport
+    );
+  }
+
+  return { member: newMember, notificationLog };
+}
+
+export async function updateMemberAccount(
+  db: DbAdapter,
+  tenant: Tenant,
+  membership: Membership,
+  actorUid: string,
+  memberId: string,
+  input: {
+    rolePackageId?: string;
+    propertyIds?: string[];
+    status?: 'ACTIVE' | 'SUSPENDED';
+    displayName?: string;
+  },
+  mailTransport?: MailTransportDeps
+): Promise<{ member: Membership; notificationLog?: MailNotificationLog }> {
+  assertSuperAdminRgm(membership);
+  const targetDoc = await db.collection<Membership>('memberships').doc(memberId).get();
+  if (!targetDoc.exists || targetDoc.data()?.tenantId !== tenant.id) {
+    throw new ApiError(404, 'MEMBER_NOT_FOUND');
+  }
+  const target = targetDoc.data()!;
+  if (target.uid === tenant.ownerUid) {
+    throw new ApiError(403, 'OWNER_SUPERADMIN_PROTECTED', 'Tenant Super Admin owner account cannot be downgraded or suspended here.');
+  }
+
+  const packages = await ensureTenantRolePackages(db, tenant);
+  const pkg = input.rolePackageId
+    ? packages.find((p) => p.id === input.rolePackageId || p.key === input.rolePackageId)
+    : undefined;
+  if (input.rolePackageId && !pkg) {
+    throw new ApiError(404, 'ROLE_PACKAGE_NOT_FOUND');
+  }
+
+  const nextStatus =
+    input.status ?? (target.status === 'INVITED' ? 'INVITED' : target.status || 'ACTIVE');
+  const nextRole = pkg ? pkg.baseRole : target.role;
+  const nextMember: Membership = {
+    ...target,
+    displayName: input.displayName?.trim() || target.displayName,
+    role: nextRole,
+    rolePackageId: pkg ? pkg.id : target.rolePackageId,
+    rolePackageNameEn: pkg ? pkg.nameEn : target.rolePackageNameEn,
+    rolePackageNameAr: pkg ? pkg.nameAr : target.rolePackageNameAr,
+    permissions: pkg ? { ...pkg.permissions } : target.permissions,
+    propertyIds:
+      nextRole === 'REGIONAL_GM'
+        ? []
+        : input.propertyIds !== undefined
+          ? Array.from(new Set(input.propertyIds.filter(Boolean)))
+          : target.propertyIds,
+    status: target.uid.startsWith('pending_') && nextStatus === 'ACTIVE' ? 'INVITED' : nextStatus,
+    updatedAt: new Date().toISOString(),
+  };
+
+  await db.collection<Membership>('memberships').doc(memberId).set(nextMember);
+  await syncTenantMemberUids(db, tenant.id);
+
+  await appendAuditLog(db, {
+    tenantId: tenant.id,
+    actorUid,
+    actorRole: 'REGIONAL_GM',
+    actionType: 'ROLE_ACCOUNT_UPDATED',
+    entityType: 'membership',
+    entityId: memberId,
+    summaryEn: `RGM Super Admin updated ${target.email || target.displayName} -> ${nextMember.rolePackageNameEn || nextMember.role} (${nextMember.status}).`,
+    summaryAr: `حدّث المدير الإقليمي حساب ${target.email || target.displayName} إلى ${nextMember.rolePackageNameAr || nextMember.role}.`,
+    mfaVerified: false,
+    ownerUid: tenant.ownerUid,
+    memberUids: tenant.memberUids,
+  });
+
+  let notificationLog: MailNotificationLog | undefined;
+  const mailCfg = await getOrInitMailSyncConfig(db, tenant);
+  if (target.email && mailCfg.notifyOnAccountCreated) {
+    notificationLog = await dispatchGovernanceNotification(
+      db,
+      tenant,
+      {
+        eventType: 'ROLE_ACCOUNT_UPDATED',
+        recipientEmails: [target.email],
+        subject: `[${tenant.nameEn}] Workspace Role Updated (${nextMember.rolePackageNameEn || nextMember.role})`,
+        textBody: `Your account role on ${tenant.nameEn} was updated by the Regional GM Super Admin to ${nextMember.rolePackageNameEn || nextMember.role} (status: ${nextMember.status}).`,
+        htmlBody: `<p>Your role on <strong>${tenant.nameEn}</strong> was updated to <strong>${nextMember.rolePackageNameEn || nextMember.role}</strong> (status: <code>${nextMember.status}</code>).</p>`,
+        triggeredByUid: actorUid,
+      },
+      mailTransport
+    );
+  }
+
+  return { member: nextMember, notificationLog };
+}
+
+export async function deleteMemberAccount(
+  db: DbAdapter,
+  tenant: Tenant,
+  membership: Membership,
+  actorUid: string,
+  memberId: string
+) {
+  assertSuperAdminRgm(membership);
+  const targetDoc = await db.collection<Membership>('memberships').doc(memberId).get();
+  if (!targetDoc.exists || targetDoc.data()?.tenantId !== tenant.id) {
+    throw new ApiError(404, 'MEMBER_NOT_FOUND');
+  }
+  const target = targetDoc.data()!;
+  if (target.uid === tenant.ownerUid || target.uid === actorUid) {
+    throw new ApiError(403, 'OWNER_SUPERADMIN_PROTECTED', 'Cannot delete tenant owner or current Super Admin session.');
+  }
+  await db.collection<Membership>('memberships').doc(memberId).delete();
+  await syncTenantMemberUids(db, tenant.id);
+
+  await appendAuditLog(db, {
+    tenantId: tenant.id,
+    actorUid,
+    actorRole: 'REGIONAL_GM',
+    actionType: 'ROLE_ACCOUNT_REMOVED',
+    entityType: 'membership',
+    entityId: memberId,
+    summaryEn: `RGM Super Admin revoked role account ${target.email || target.displayName}.`,
+    summaryAr: `أزال المدير الإقليمي حساب ${target.email || target.displayName}.`,
+    mfaVerified: false,
+    ownerUid: tenant.ownerUid,
+    memberUids: tenant.memberUids,
+  });
+
+  return { removedId: memberId };
 }
 
 export async function createPropertyInTenant(
@@ -751,9 +1403,7 @@ export async function createPropertyInTenant(
     barDefaultMajor: string;
   }
 ) {
-  if (membership.role !== 'REGIONAL_GM' && membership.role !== 'HOTEL_GM') {
-    throw new ApiError(403, 'FORBIDDEN', 'Only REGIONAL_GM or HOTEL_GM can add properties');
-  }
+  assertPackagePermission(membership, 'canManageProperties', 'FORBIDDEN');
   const now = new Date().toISOString();
   const propId = `${tenant.id}_prop_${crypto.randomBytes(4).toString('hex')}`;
   const prop: Property = {
@@ -842,8 +1492,13 @@ export async function switchOwnerSandboxRole(
     throw new ApiError(403, 'OWNER_ONLY', 'Only the tenant owner can switch sandbox membership role');
   }
   const prevRole = membership.role;
+  const defPkg = DEFAULT_ROLE_PACKAGES[nextRole];
   await db.collection<Membership>('memberships').doc(membership.id).update({
     role: nextRole,
+    rolePackageId: `${tenant.id}_pkg_${nextRole.toLowerCase()}`,
+    rolePackageNameEn: defPkg.nameEn,
+    rolePackageNameAr: defPkg.nameAr,
+    permissions: { ...defPkg.permissions },
     updatedAt: new Date().toISOString(),
   });
   await appendAuditLog(db, {

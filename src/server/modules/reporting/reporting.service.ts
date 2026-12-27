@@ -15,6 +15,7 @@ import type {
 } from '../../../shared/types';
 import type { DbAdapter } from '../../core/dbTypes';
 import { ApiError } from '../../core/httpUtils';
+import { assertPackagePermission, hasPropertyAccess } from '../../core/permissions';
 import { appendAuditLog } from '../audit/audit.service';
 
 export async function updateFxSnapshot(
@@ -30,9 +31,7 @@ export async function updateFxSnapshot(
     source: string;
   }
 ) {
-  if (membership.role !== 'REGIONAL_GM' && membership.role !== 'HOTEL_GM') {
-    throw new ApiError(403, 'FORBIDDEN', 'Only REGIONAL_GM or HOTEL_GM can update FX snapshots');
-  }
+  assertPackagePermission(membership, 'canManageFxRates', 'FORBIDDEN');
   const fxId = `${tenant.id}_fx_${input.baseCurrency.toLowerCase()}_${input.quoteCurrency.toLowerCase()}`;
   const fx: FxRate = {
     id: fxId,
@@ -65,7 +64,8 @@ export async function updateFxSnapshot(
 export async function buildCommandCenterReport(
   db: DbAdapter,
   tenantId: string,
-  reportingCurrency: CurrencyCode
+  reportingCurrency: CurrencyCode,
+  membership?: Membership
 ): Promise<{ reportingCurrency: CurrencyCode; properties: PropertyCommandSummary[] }> {
   const [propsSnap, fxSnap, channelsSnap, pipelinesSnap, plansSnap, conflictsSnap, reqsSnap] =
     await Promise.all([
@@ -89,7 +89,11 @@ export async function buildCommandCenterReport(
   const conflicts = conflictsSnap.docs.map((d) => d.data()!);
   const restrictions = reqsSnap.docs.map((d) => d.data()!);
 
-  const summaries: PropertyCommandSummary[] = propsSnap.docs.map((pDoc) => {
+  const visiblePropDocs = membership
+    ? propsSnap.docs.filter((pDoc) => hasPropertyAccess(membership, pDoc.data()!.id))
+    : propsSnap.docs;
+
+  const summaries: PropertyCommandSummary[] = visiblePropDocs.map((pDoc) => {
     const property = pDoc.data()!;
     const propChannels = channels.filter((c) => c.propertyId === property.id);
     const propPipelines = pipelines.filter((p) => p.propertyId === property.id);

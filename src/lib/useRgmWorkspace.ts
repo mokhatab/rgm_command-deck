@@ -2,7 +2,7 @@
 
 import type { User } from 'firebase/auth';
 import { onAuthStateChanged } from 'firebase/auth';
-import { collection, doc, onSnapshot, query, setDoc, where, type Unsubscribe } from 'firebase/firestore';
+import { doc, onSnapshot, setDoc, type Unsubscribe } from 'firebase/firestore';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiRequest } from './apiClient';
 import { OperationType, auth, db, handleFirestoreError } from './firebaseClient';
@@ -17,12 +17,16 @@ import type {
   ImportQuarantineRow,
   LeadAccount,
   LocaleCode,
+  MailNotificationLog,
+  MailSyncConfigPublic,
   MarketPlaybook,
   Membership,
   Pipeline,
   Property,
   PropertyCommandSummary,
   RatePlan,
+  RolePackage,
+  RolePermissions,
   Tenant,
   WorkflowRun,
   WorkflowStepLog,
@@ -32,7 +36,11 @@ export interface WorkspaceResponse {
   initialized: boolean;
   tenant?: Tenant;
   membership?: Membership;
+  effectivePermissions?: RolePermissions;
+  rolePackages?: RolePackage[];
   memberships?: Membership[];
+  mailSyncConfig?: MailSyncConfigPublic;
+  mailNotifications?: MailNotificationLog[];
   mfaEnrolled?: boolean;
   properties?: Property[];
   fxRates?: FxRate[];
@@ -62,61 +70,48 @@ export function useRgmWorkspace() {
   const [selectedPropertyId, setSelectedPropertyId] = useState<string>('');
   const [workspace, setWorkspace] = useState<WorkspaceResponse | null>(null);
   const [summaries, setSummaries] = useState<PropertyCommandSummary[]>([]);
-  const [liveConflicts, setLiveConflicts] = useState<ConflictCase[] | null>(null);
-  const [liveRestrictions, setLiveRestrictions] = useState<ChannelRestrictionRequest[] | null>(null);
-  const [liveAudits, setLiveAudits] = useState<AuditLog[] | null>(null);
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
 
   useEffect(() => {
     latestPrefsRef.current = { locale, reportingCurrency };
   }, [locale, reportingCurrency]);
 
-  const loadWorkspaceAndReport = useCallback(
-    async (currencyOverride?: CurrencyCode) => {
-      if (!auth.currentUser) return;
-      const cur = currencyOverride || latestPrefsRef.current.reportingCurrency;
-      setLoadingWorkspace(true);
-      try {
-        const ws = await apiRequest<WorkspaceResponse>('/api/v1/workspace');
-        setWorkspace(ws);
-        if (ws.initialized && ws.tenant) {
-          const rep = await apiRequest<{ reportingCurrency: CurrencyCode; properties: PropertyCommandSummary[] }>(
-            `/api/v1/reports/rgm-command-center?currency=${cur}`,
-            { tenantId: ws.tenant.id }
-          );
-          setSummaries(rep.properties);
-          setSelectedPropertyId((prev) =>
-            prev && rep.properties.some((p) => p.property.id === prev)
-              ? prev
-              : rep.properties[0]?.property.id || ''
-          );
-        } else {
-          setSummaries([]);
-        }
-      } catch (err) {
-        console.error(err);
-      } finally {
-        setLoadingWorkspace(false);
+  const loadWorkspaceAndReport = useCallback(async (currencyOverride?: CurrencyCode) => {
+    if (!auth.currentUser) return;
+    const cur = currencyOverride || latestPrefsRef.current.reportingCurrency;
+    setLoadingWorkspace(true);
+    setWorkspaceError(null);
+    try {
+      const ws = await apiRequest<WorkspaceResponse>('/api/v1/workspace');
+      setWorkspace(ws);
+      if (ws.initialized && ws.tenant) {
+        const rep = await apiRequest<{ reportingCurrency: CurrencyCode; properties: PropertyCommandSummary[] }>(
+          `/api/v1/reports/rgm-command-center?currency=${cur}`,
+          { tenantId: ws.tenant.id }
+        );
+        setSummaries(rep.properties);
+        setSelectedPropertyId((prev) =>
+          prev && rep.properties.some((p) => p.property.id === prev)
+            ? prev
+            : rep.properties[0]?.property.id || ''
+        );
+      } else {
+        setSummaries([]);
       }
-    },
-    []
-  );
+    } catch (err) {
+      setWorkspaceError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingWorkspace(false);
+    }
+  }, []);
 
   useEffect(() => {
     let unsubUserDoc: Unsubscribe | null = null;
-    let unsubConflicts: Unsubscribe | null = null;
-    let unsubRestrictions: Unsubscribe | null = null;
-    let unsubAudits: Unsubscribe | null = null;
 
     const cleanupListeners = () => {
       unsubUserDoc?.();
-      unsubConflicts?.();
-      unsubRestrictions?.();
-      unsubAudits?.();
       unsubUserDoc = null;
-      unsubConflicts = null;
-      unsubRestrictions = null;
-      unsubAudits = null;
     };
 
     const unsubAuth = onAuthStateChanged(auth, async (nextUser) => {
@@ -127,9 +122,7 @@ export function useRgmWorkspace() {
       if (!nextUser) {
         setWorkspace(null);
         setSummaries([]);
-        setLiveConflicts(null);
-        setLiveRestrictions(null);
-        setLiveAudits(null);
+        setWorkspaceError(null);
         return;
       }
 
@@ -168,38 +161,6 @@ export function useRgmWorkspace() {
         (err) => handleFirestoreError(err, OperationType.GET, `users/${nextUser.uid}`)
       );
 
-      unsubConflicts = onSnapshot(
-        query(collection(db, 'conflict_cases'), where('memberUids', 'array-contains', nextUser.uid)),
-        (snap) => {
-          setLiveConflicts(
-            snap.docs
-              .map((d) => d.data() as ConflictCase)
-              .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
-          );
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'conflict_cases')
-      );
-
-      unsubRestrictions = onSnapshot(
-        query(collection(db, 'channel_restriction_requests'), where('memberUids', 'array-contains', nextUser.uid)),
-        (snap) => {
-          setLiveRestrictions(snap.docs.map((d) => d.data() as ChannelRestrictionRequest));
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'channel_restriction_requests')
-      );
-
-      unsubAudits = onSnapshot(
-        query(collection(db, 'audit_logs'), where('memberUids', 'array-contains', nextUser.uid)),
-        (snap) => {
-          setLiveAudits(
-            snap.docs
-              .map((d) => d.data() as AuditLog)
-              .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
-          );
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'audit_logs')
-      );
-
       await loadWorkspaceAndReport();
     });
 
@@ -208,6 +169,16 @@ export function useRgmWorkspace() {
       unsubAuth();
     };
   }, [loadWorkspaceAndReport]);
+
+  useEffect(() => {
+    if (!user || !workspace?.initialized) return;
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void loadWorkspaceAndReport();
+      }
+    }, 20_000);
+    return () => window.clearInterval(id);
+  }, [user, workspace?.initialized, loadWorkspaceAndReport]);
 
   const persistUserPrefs = async (nextLocale: LocaleCode, nextCurrency: CurrencyCode) => {
     if (!user) return;
@@ -240,10 +211,11 @@ export function useRgmWorkspace() {
     setSelectedPropertyId,
     workspace,
     summaries,
-    conflicts: liveConflicts ?? workspace?.conflicts ?? [],
-    restrictionRequests: liveRestrictions ?? workspace?.restrictionRequests ?? [],
-    auditLogs: liveAudits ?? workspace?.auditLogs ?? [],
+    conflicts: workspace?.conflicts ?? [],
+    restrictionRequests: workspace?.restrictionRequests ?? [],
+    auditLogs: workspace?.auditLogs ?? [],
     loadingWorkspace,
+    workspaceError,
     loadWorkspaceAndReport,
     persistUserPrefs,
   };

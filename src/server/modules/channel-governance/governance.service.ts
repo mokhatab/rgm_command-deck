@@ -10,8 +10,15 @@ import type {
 import type { VerifiedIdentity } from '../../core/authMiddleware';
 import type { DbAdapter } from '../../core/dbTypes';
 import { ApiError } from '../../core/httpUtils';
+import { assertPackagePermission, assertPropertyAccess } from '../../core/permissions';
 import { buildOtpAuthUri, generateBase32Secret, verifyTotpCode } from '../../core/totp';
 import { appendAuditLog } from '../audit/audit.service';
+import {
+  dispatchGovernanceNotification,
+  getOrInitMailSyncConfig,
+  getSuperAdminRecipients,
+  type MailTransportDeps,
+} from '../mail/mail.service';
 
 interface MfaEnrollmentDoc {
   uid: string;
@@ -88,8 +95,12 @@ export async function submitChannelRestriction(
     currency: CurrencyCode;
     projectedProfitDeltaMajor: string;
     expiresAt: string;
-  }
+  },
+  mailTransport?: MailTransportDeps
 ) {
+  assertPackagePermission(membership, 'canSubmitRestrictions');
+  assertPropertyAccess(membership, input.propertyId);
+
   const chDoc = await db.collection<Channel>('channels').doc(input.channelId).get();
   if (!chDoc.exists || chDoc.data()?.tenantId !== tenant.id) {
     throw new ApiError(404, 'CHANNEL_NOT_FOUND');
@@ -131,6 +142,24 @@ export async function submitChannelRestriction(
     afterSnapshot: { status: 'PENDING_RGM', action: input.action, expiresAt: input.expiresAt },
   });
 
+  const mailCfg = await getOrInitMailSyncConfig(db, tenant);
+  if (mailCfg.notifyOnPendingRgm) {
+    const recipients = await getSuperAdminRecipients(db, tenant, mailCfg);
+    await dispatchGovernanceNotification(
+      db,
+      tenant,
+      {
+        eventType: 'PENDING_RGM_ALERT',
+        recipientEmails: recipients,
+        subject: `[${tenant.nameEn}] PENDING_RGM Approval Needed: ${input.action} ${chDoc.data()!.code}`,
+        textBody: `${membership.displayName} (${membership.role}) submitted a ${input.action} channel restriction on ${chDoc.data()!.code} (${input.reasonCode}). Note: ${input.reasonNote}`,
+        htmlBody: `<p><strong>${membership.displayName}</strong> (<code>${membership.role}</code>) submitted a <strong>PENDING_RGM</strong> channel restriction.</p><ul><li>Action: <strong>${input.action}</strong> on <strong>${chDoc.data()!.code}</strong></li><li>Reason: <code>${input.reasonCode}</code> — ${input.reasonNote}</li></ul><p>Requires <strong>REGIONAL_GM + TOTP MFA</strong> sign-off.</p>`,
+        triggeredByUid: actorUid,
+      },
+      mailTransport
+    );
+  }
+
   return { request: record };
 }
 
@@ -140,7 +169,8 @@ export async function decideChannelRestriction(
   membership: Membership,
   actorUid: string,
   restrictionId: string,
-  input: { decision: 'APPROVED' | 'REJECTED'; decisionNote: string; expiresAt?: string; totpCode: string }
+  input: { decision: 'APPROVED' | 'REJECTED'; decisionNote: string; expiresAt?: string; totpCode: string },
+  mailTransport?: MailTransportDeps
 ) {
   if (membership.role !== 'REGIONAL_GM') {
     await appendAuditLog(db, {
@@ -233,6 +263,30 @@ export async function decideChannelRestriction(
       expiresAt: nextExpiresAt,
     },
   });
+
+  const mailCfg = await getOrInitMailSyncConfig(db, tenant);
+  if (mailCfg.notifyOnRgmDecision) {
+    const requesterDoc = await db
+      .collection<Membership>('memberships')
+      .doc(`${tenant.id}_${restriction.requestedByUid}`)
+      .get();
+    const rgmEmails = await getSuperAdminRecipients(db, tenant, mailCfg);
+    const reqEmail = requesterDoc.data()?.email;
+    const recipients = reqEmail ? [...rgmEmails, reqEmail] : rgmEmails;
+    await dispatchGovernanceNotification(
+      db,
+      tenant,
+      {
+        eventType: 'RGM_DECISION_ALERT',
+        recipientEmails: recipients,
+        subject: `[${tenant.nameEn}] RGM Gate ${input.decision}: ${restriction.action} (${nextChannelStatus})`,
+        textBody: `REGIONAL_GM verified TOTP MFA and ${input.decision} restriction ${restriction.id} (${input.decisionNote}). Channel status: ${nextChannelStatus}.`,
+        htmlBody: `<p><strong>REGIONAL_GM</strong> verified TOTP MFA and marked restriction <code>${restriction.id}</code> as <strong>${input.decision}</strong>.</p><p>Channel Status: <strong>${nextChannelStatus}</strong> &bull; Note: ${input.decisionNote}</p>`,
+        triggeredByUid: actorUid,
+      },
+      mailTransport
+    );
+  }
 
   return {
     requestId: restriction.id,

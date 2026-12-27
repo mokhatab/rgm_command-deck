@@ -14,6 +14,41 @@ export type PlaybookKey =
 
 export type ImportType = 'bookings' | 'pnl' | 'leads' | 'rate_sheets';
 
+export type MembershipStatus = 'INVITED' | 'ACTIVE' | 'SUSPENDED';
+
+export interface RolePermissions {
+  canViewCommandCenter: boolean;
+  canEvaluateRates: boolean;
+  canSubmitRestrictions: boolean;
+  canApproveRgmGates: boolean;
+  canOverrideConflicts: boolean;
+  canLaunchPlaybooks: boolean;
+  canImportData: boolean;
+  canManageWebhooks: boolean;
+  canManageFxRates: boolean;
+  canManageProperties: boolean;
+  canManageRolePackages: boolean;
+  canManageMailAuth: boolean;
+  canViewAuditLog: boolean;
+}
+
+export interface RolePackage {
+  id: string;
+  tenantId: string;
+  key: string;
+  baseRole: RoleCode;
+  nameEn: string;
+  nameAr: string;
+  descriptionEn: string;
+  descriptionAr: string;
+  isSystemDefault: boolean;
+  isSuperAdmin: boolean;
+  permissions: RolePermissions;
+  updatedAt: string;
+  ownerUid: string;
+  memberUids: string[];
+}
+
 export interface UserProfile {
   uid: string;
   displayName: string;
@@ -29,6 +64,7 @@ export interface Tenant {
   nameEn: string;
   nameAr: string;
   baseCurrency: CurrencyCode;
+  officialDomain?: string;
   webhookSigningKeyHint: string;
   ownerUid: string;
   memberUids: string[];
@@ -58,14 +94,79 @@ export interface Membership {
   id: string;
   tenantId: string;
   uid: string;
+  email?: string;
   displayName: string;
   role: RoleCode;
+  rolePackageId?: string;
+  rolePackageNameEn?: string;
+  rolePackageNameAr?: string;
+  permissions?: RolePermissions;
   propertyIds: string[];
+  status?: MembershipStatus;
+  invitedByUid?: string;
+  autoSyncedDomain?: boolean;
   mfaEnrolled: boolean;
   lastMfaVerifiedAt?: string;
   ownerUid: string;
   memberUids: string[];
   updatedAt: string;
+}
+
+export type MailAuthStatus = 'UNCONFIGURED' | 'VERIFIED' | 'AUTH_ERROR';
+
+export type MailNotificationEventType =
+  | 'ROLE_ACCOUNT_CREATED'
+  | 'ROLE_ACCOUNT_UPDATED'
+  | 'DOMAIN_AUTO_SYNC'
+  | 'PENDING_RGM_ALERT'
+  | 'RGM_DECISION_ALERT'
+  | 'PLAYBOOK_GUARDRAIL_ALERT'
+  | 'SMTP_TEST';
+
+export interface MailSyncConfigPublic {
+  id: string;
+  tenantId: string;
+  officialDomain: string;
+  senderEmail: string;
+  senderName: string;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecure: boolean;
+  imapHost: string;
+  imapPort: number;
+  imapSecure: boolean;
+  authUsername: string;
+  hasSavedCredentials: boolean;
+  authStatus: MailAuthStatus;
+  lastVerifiedAt?: string;
+  lastSyncAt?: string;
+  lastImapMessagesCount?: number;
+  lastImapUnseenCount?: number;
+  lastError?: string;
+  domainAutoJoinEnabled: boolean;
+  defaultAutoJoinPackageId: string;
+  notifyOnAccountCreated: boolean;
+  notifyOnPendingRgm: boolean;
+  notifyOnRgmDecision: boolean;
+  notifyOnGuardrailPause: boolean;
+  updatedAt: string;
+  ownerUid: string;
+  memberUids: string[];
+}
+
+export interface MailNotificationLog {
+  id: string;
+  tenantId: string;
+  recipientEmails: string[];
+  subject: string;
+  eventType: MailNotificationEventType;
+  status: 'SENT' | 'SKIPPED_UNCONFIGURED' | 'FAILED';
+  providerMessageId?: string;
+  errorDetail?: string;
+  triggeredByUid: string;
+  createdAt: string;
+  ownerUid: string;
+  memberUids: string[];
 }
 
 export interface FxRate {

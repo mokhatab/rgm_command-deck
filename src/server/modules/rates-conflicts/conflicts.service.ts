@@ -14,6 +14,7 @@ import type {
 } from '../../../shared/types';
 import type { DbAdapter } from '../../core/dbTypes';
 import { ApiError } from '../../core/httpUtils';
+import { assertPackagePermission, assertPropertyAccess } from '../../core/permissions';
 import { verifyTotpCode } from '../../core/totp';
 import { appendAuditLog } from '../audit/audit.service';
 
@@ -59,6 +60,9 @@ export async function evaluateConflictProposal(
     persist: boolean;
   }
 ) {
+  assertPackagePermission(membership, 'canEvaluateRates');
+  assertPropertyAccess(membership, input.propertyId);
+
   const [propDoc, propPipDoc, compPipDoc, fxSnap] = await Promise.all([
     db.collection<Property>('properties').doc(input.propertyId).get(),
     db.collection<Pipeline>('pipelines').doc(input.proposedPipelineId).get(),

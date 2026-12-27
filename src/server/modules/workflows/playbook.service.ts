@@ -8,12 +8,19 @@ import type {
   Property,
   RatePlan,
   RoleCode,
+  Tenant,
   WorkflowRun,
   WorkflowStepLog,
 } from '../../../shared/types';
 import type { DbAdapter } from '../../core/dbTypes';
 import { ApiError } from '../../core/httpUtils';
 import { appendAuditLog } from '../audit/audit.service';
+import {
+  dispatchGovernanceNotification,
+  getOrInitMailSyncConfig,
+  getSuperAdminRecipients,
+  type MailTransportDeps,
+} from '../mail/mail.service';
 
 export interface LaunchPlaybookParams {
   tenantId: string;
@@ -25,11 +32,13 @@ export interface LaunchPlaybookParams {
   payload: Record<string, unknown>;
   ownerUid: string;
   memberUids: string[];
+  tenant?: Tenant;
 }
 
 export async function launchPlaybookRun(
   db: DbAdapter,
-  params: LaunchPlaybookParams
+  params: LaunchPlaybookParams,
+  mailTransport?: MailTransportDeps
 ): Promise<{ run: WorkflowRun; steps: WorkflowStepLog[]; deduplicated: boolean }> {
   const existingRuns = await db
     .collection<WorkflowRun>('workflow_runs')
@@ -301,6 +310,26 @@ export async function launchPlaybookRun(
     memberUids: params.memberUids,
     afterSnapshot: { state: finalState, outboxStatus, stepCount: steps.length },
   });
+
+  if ((finalState === 'PAUSED_GUARDRAIL' || finalState === 'ESCALATED_RGM') && params.tenant) {
+    const mailCfg = await getOrInitMailSyncConfig(db, params.tenant);
+    if (mailCfg.notifyOnGuardrailPause) {
+      const recipients = await getSuperAdminRecipients(db, params.tenant, mailCfg);
+      await dispatchGovernanceNotification(
+        db,
+        params.tenant,
+        {
+          eventType: 'PLAYBOOK_GUARDRAIL_ALERT',
+          recipientEmails: recipients,
+          subject: `[${params.tenant.nameEn}] Playbook Guardrail (${finalState}): ${playbook.nameEn}`,
+          textBody: `Playbook ${playbook.nameEn} for ${property.nameEn} reached ${finalState} (triggered by ${params.actorRole}).`,
+          htmlBody: `<p>Playbook <strong>${playbook.nameEn}</strong> on <strong>${property.nameEn}</strong> paused at <code>${finalState}</code>.</p><p>Outbox state: <code>${outboxStatus}</code> &bull; Triggered by <code>${params.actorRole}</code></p>`,
+          triggeredByUid: params.actorUid,
+        },
+        mailTransport
+      );
+    }
+  }
 
   return { run, steps, deduplicated: false };
 }

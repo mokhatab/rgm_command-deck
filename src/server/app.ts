@@ -9,14 +9,20 @@ import type { DbAdapter } from './core/dbTypes';
 import { errorMiddleware } from './core/httpUtils';
 import { createGovernanceRouter } from './modules/channel-governance/governance.routes';
 import { createImportsRouter } from './modules/imports/imports.routes';
+import { createMailRouter } from './modules/mail/mail.routes';
+import type { MailTransportDeps } from './modules/mail/mail.service';
 import { createConflictsRouter } from './modules/rates-conflicts/conflicts.routes';
 import { createReportingRouter } from './modules/reporting/reporting.routes';
 import { createTenancyRouter } from './modules/tenancy/tenancy.routes';
 import { createWorkflowsRouter } from './modules/workflows/workflows.routes';
 import { buildOpenApiSpec } from './openapi';
 
-export function createApiApp(deps: { db: DbAdapter; verifyIdToken: VerifyIdTokenFn }) {
-  const { db, verifyIdToken } = deps;
+export function createApiApp(deps: {
+  db: DbAdapter;
+  verifyIdToken: VerifyIdTokenFn;
+  mailTransport?: MailTransportDeps;
+}) {
+  const { db, verifyIdToken, mailTransport } = deps;
   const app = express();
   app.disable('x-powered-by');
 
@@ -30,7 +36,7 @@ export function createApiApp(deps: { db: DbAdapter; verifyIdToken: VerifyIdToken
   );
 
   const requireAuth = createAuthMiddleware(verifyIdToken);
-  const requireTenant = createTenantMiddleware(db);
+  const requireTenant = createTenantMiddleware(db, mailTransport);
 
   app.get('/api/v1/health', (_req: Request, res: Response) => {
     res.json({ ok: true });
@@ -54,7 +60,7 @@ export function createApiApp(deps: { db: DbAdapter; verifyIdToken: VerifyIdToken
     }
   );
 
-  const moduleDeps = { db, requireAuth, requireTenant };
+  const moduleDeps = { db, requireAuth, requireTenant, mailTransport };
   const api = express.Router();
   api.use(createTenancyRouter(moduleDeps));
   api.use(createConflictsRouter(moduleDeps));
@@ -62,6 +68,7 @@ export function createApiApp(deps: { db: DbAdapter; verifyIdToken: VerifyIdToken
   api.use(createWorkflowsRouter(moduleDeps));
   api.use(createImportsRouter(moduleDeps));
   api.use(createReportingRouter(moduleDeps));
+  api.use(createMailRouter(moduleDeps));
   api.use((_req: Request, res: Response) => {
     res.status(404).json({ error: 'NOT_FOUND' });
   });

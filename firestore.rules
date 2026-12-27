@@ -2,14 +2,14 @@ rules_version = '2';
 
 // Assumed Data Model:
 // - /users/{userId}: { uid: string (<=128, immutable), displayName: string (<=120), photoURL: string (<=1024), preferredLocale: 'en'|'ar', preferredCurrency: 'EGP'|'USD'|'EUR', activeTenantId?: string (<=128), updatedAt: string (<=64) }
-// - Tenant-scoped domain collections (tenants, properties, memberships, fx_rates, channels, pipelines, rate_plans, conflict_cases, channel_restriction_requests, market_playbooks, workflow_runs, workflow_step_logs, leads_accounts, import_batches, import_quarantine_rows, audit_logs):
-//   Every doc includes ownerUid: string and memberUids: list<string> populated exclusively by the verified server backend.
-// - Server-only secret collections (mfa_enrollments, webhook_receipts, webhook_secrets): inaccessible from client SDKs.
+// - Server-managed tenant domain collections (tenants, properties, memberships, role_packages, fx_rates, channels, pipelines, rate_plans, conflict_cases, channel_restriction_requests, market_playbooks, workflow_runs, workflow_step_logs, leads_accounts, import_batches, import_quarantine_rows, audit_logs, mail_sync_configs, mail_notifications):
+//   Accessed solely through RBAC-enforced Firebase Admin SDK API routes; locked against direct Client SDK access to prevent same-tenant PII/RBAC exposure.
+// - Server-only secret collections (mail_configs, mfa_enrollments, webhook_receipts, webhook_secrets):
+//   Encrypted credentials, TOTP secrets, HMAC signing secrets, and replay receipts accessed solely via Firebase Admin SDK.
 //
 // Access Matrix:
-// - /users/{userId} -> get/list/delete: isOwner(userId); create: isOwner(userId) && uid == request.auth.uid && isValidUser(data); update: isOwner(userId) && uidNotModified() && isValidUser(data)
-// - Tenant domain collections -> get/list: isAuthenticated() && (resource.data.ownerUid == request.auth.uid || request.auth.uid in resource.data.memberUids); write (create/update/delete): false (server Admin SDK only)
-// - Server-only collections (mfa_enrollments, webhook_receipts, webhook_secrets) -> read/write: false
+// - /users/{userId} -> get/list/delete: isOwner(userId); create: isOwner(userId) && isValidUser(data) && data.uid == userId; update: isOwner(userId) && isValidUser(data) && uidNotModified()
+// - All 23 server-managed tenant domain & secret collections -> read/write: false (Firebase Admin SDK only)
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -26,10 +26,6 @@ service cloud.firestore {
         || ('uid' in resource.data && 'uid' in request.resource.data && request.resource.data.uid == resource.data.uid);
     }
 
-    function isTenantMemberDoc(data) {
-      return isAuthenticated() && (data.ownerUid == request.auth.uid || request.auth.uid in data.memberUids);
-    }
-
     function isValidUser(data) {
       return data.keys().hasAll(['uid', 'displayName', 'preferredLocale', 'preferredCurrency', 'updatedAt'])
         && data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'preferredLocale', 'preferredCurrency', 'activeTenantId', 'updatedAt'])
@@ -44,88 +40,84 @@ service cloud.firestore {
 
     match /users/{userId} {
       allow get, list, delete: if isOwner(userId);
-      allow create: if isOwner(userId) && request.resource.data.uid == userId && isValidUser(request.resource.data);
-      allow update: if isOwner(userId) && uidNotModified() && isValidUser(request.resource.data);
+      allow create: if isOwner(userId) && isValidUser(request.resource.data) && request.resource.data.uid == userId;
+      allow update: if isOwner(userId) && isValidUser(request.resource.data) && uidNotModified();
     }
 
     match /tenants/{tenantId} {
-      allow get, list: if isTenantMemberDoc(resource.data);
-      allow write: if false;
+      allow read, write: if false;
     }
 
     match /properties/{propertyId} {
-      allow get, list: if isTenantMemberDoc(resource.data);
-      allow write: if false;
+      allow read, write: if false;
     }
 
     match /memberships/{membershipId} {
-      allow get, list: if isTenantMemberDoc(resource.data);
-      allow write: if false;
+      allow read, write: if false;
+    }
+
+    match /role_packages/{packageId} {
+      allow read, write: if false;
     }
 
     match /fx_rates/{fxRateId} {
-      allow get, list: if isTenantMemberDoc(resource.data);
-      allow write: if false;
+      allow read, write: if false;
     }
 
     match /channels/{channelId} {
-      allow get, list: if isTenantMemberDoc(resource.data);
-      allow write: if false;
+      allow read, write: if false;
     }
 
     match /pipelines/{pipelineId} {
-      allow get, list: if isTenantMemberDoc(resource.data);
-      allow write: if false;
+      allow read, write: if false;
     }
 
     match /rate_plans/{ratePlanId} {
-      allow get, list: if isTenantMemberDoc(resource.data);
-      allow write: if false;
+      allow read, write: if false;
     }
 
     match /conflict_cases/{conflictId} {
-      allow get, list: if isTenantMemberDoc(resource.data);
-      allow write: if false;
+      allow read, write: if false;
     }
 
     match /channel_restriction_requests/{requestId} {
-      allow get, list: if isTenantMemberDoc(resource.data);
-      allow write: if false;
+      allow read, write: if false;
     }
 
     match /market_playbooks/{playbookId} {
-      allow get, list: if isTenantMemberDoc(resource.data);
-      allow write: if false;
+      allow read, write: if false;
     }
 
     match /workflow_runs/{runId} {
-      allow get, list: if isTenantMemberDoc(resource.data);
-      allow write: if false;
+      allow read, write: if false;
     }
 
     match /workflow_step_logs/{stepLogId} {
-      allow get, list: if isTenantMemberDoc(resource.data);
-      allow write: if false;
+      allow read, write: if false;
     }
 
     match /leads_accounts/{leadId} {
-      allow get, list: if isTenantMemberDoc(resource.data);
-      allow write: if false;
+      allow read, write: if false;
     }
 
     match /import_batches/{batchId} {
-      allow get, list: if isTenantMemberDoc(resource.data);
-      allow write: if false;
+      allow read, write: if false;
     }
 
     match /import_quarantine_rows/{rowId} {
-      allow get, list: if isTenantMemberDoc(resource.data);
-      allow write: if false;
+      allow read, write: if false;
     }
 
     match /audit_logs/{auditId} {
-      allow get, list: if isTenantMemberDoc(resource.data);
-      allow write: if false;
+      allow read, write: if false;
+    }
+
+    match /mail_sync_configs/{tenantId} {
+      allow read, write: if false;
+    }
+
+    match /mail_notifications/{logId} {
+      allow read, write: if false;
     }
 
     match /mfa_enrollments/{userId} {
@@ -137,6 +129,10 @@ service cloud.firestore {
     }
 
     match /webhook_secrets/{tenantId} {
+      allow read, write: if false;
+    }
+
+    match /mail_configs/{tenantId} {
       allow read, write: if false;
     }
 

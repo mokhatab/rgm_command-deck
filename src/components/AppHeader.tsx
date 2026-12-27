@@ -3,7 +3,7 @@
 import type { User } from 'firebase/auth';
 import { Globe, Layers, LogIn, LogOut, ShieldCheck } from 'lucide-react';
 import { getMessages } from '@/shared/i18n';
-import type { CurrencyCode, LocaleCode, Tenant } from '@/shared/types';
+import type { CurrencyCode, LocaleCode, Membership, RolePermissions, Tenant } from '@/shared/types';
 
 export type TabKey = 'command' | 'conflicts' | 'playbooks' | 'ingestion' | 'governance';
 
@@ -15,6 +15,8 @@ interface AppHeaderProps {
   authReady: boolean;
   user: User | null;
   tenant?: Tenant;
+  membership?: Membership;
+  effectivePermissions?: RolePermissions;
   onSelectCurrency: (cur: CurrencyCode) => void;
   onToggleLocale: () => void;
   onSelectTab: (tab: TabKey) => void;
@@ -30,6 +32,8 @@ export function AppHeader({
   authReady,
   user,
   tenant,
+  membership,
+  effectivePermissions,
   onSelectCurrency,
   onToggleLocale,
   onSelectTab,
@@ -37,14 +41,36 @@ export function AppHeader({
   onSignOut,
 }: AppHeaderProps) {
   const t = getMessages(locale);
+  const isOwner = Boolean(tenant && user && tenant.ownerUid === user.uid);
 
-  const navItems: Array<[TabKey, string]> = [
-    ['command', t.navCommandCenter],
-    ['conflicts', `${t.navConflicts}${pendingCount > 0 ? ` (${pendingCount})` : ''}`],
-    ['playbooks', t.navPlaybooks],
-    ['ingestion', t.navIngestion],
-    ['governance', t.navGovernance],
-  ];
+  const navItems: Array<[TabKey, string]> = ([
+    ['command', t.navCommandCenter, true],
+    ['conflicts', `${t.navConflicts}${pendingCount > 0 ? ` (${pendingCount})` : ''}`, true],
+    ['playbooks', t.navPlaybooks, !effectivePermissions || effectivePermissions.canLaunchPlaybooks],
+    [
+      'ingestion',
+      t.navIngestion,
+      !effectivePermissions || effectivePermissions.canImportData || effectivePermissions.canManageWebhooks,
+    ],
+    [
+      'governance',
+      t.navGovernance,
+      !effectivePermissions ||
+        isOwner ||
+        effectivePermissions.canViewAuditLog ||
+        effectivePermissions.canManageRolePackages ||
+        effectivePermissions.canManageMailAuth ||
+        effectivePermissions.canManageFxRates ||
+        effectivePermissions.canManageProperties,
+    ],
+  ] as Array<[TabKey, string, boolean]>)
+    .filter((item) => item[2])
+    .map(([key, label]) => [key, label]);
+
+  const roleBadgeLabel =
+    locale === 'ar'
+      ? membership?.rolePackageNameAr || membership?.role
+      : membership?.rolePackageNameEn || membership?.role;
 
   return (
     <header className="sticky top-0 z-30 border-b border-[var(--border-ledger)] bg-[var(--bg-surface)]/95 backdrop-blur-sm">
@@ -97,6 +123,11 @@ export function AppHeader({
 
           {authReady && user ? (
             <div className="flex items-center gap-2">
+              {roleBadgeLabel ? (
+                <span className="hidden rounded-lg border border-[var(--accent-brass)] bg-[var(--accent-brass-soft)] px-2.5 py-1.5 text-xs font-semibold text-[var(--accent-brass)] md:inline-flex">
+                  {roleBadgeLabel}
+                </span>
+              ) : null}
               <span className="hidden items-center gap-1.5 rounded-lg border border-[var(--border-ledger)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs font-medium sm:inline-flex">
                 <ShieldCheck className="h-3.5 w-3.5 text-[var(--accent-emerald)]" />
                 {user.displayName || user.email}
