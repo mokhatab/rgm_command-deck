@@ -54,7 +54,9 @@ export function parseTabularInput(csvContent?: string, xlsxBase64?: string): Arr
   }
   const sheetName = wb.SheetNames[0];
   if (!sheetName) return [];
-  return XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets[sheetName], { defval: '' });
+  const sheet = wb.Sheets[sheetName];
+  if (!sheet) return [];
+  return XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' });
 }
 
 export async function processImportBatch(db: DbAdapter, input: ImportRequestInput) {
@@ -129,6 +131,7 @@ export async function processImportBatch(db: DbAdapter, input: ImportRequestInpu
 
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
+    if (!row) continue;
     const rowNum = i + 2;
 
     if (input.importType === 'leads') {
@@ -164,6 +167,8 @@ export async function processImportBatch(db: DbAdapter, input: ImportRequestInpu
       seenDomains.add(commercialId.toLowerCase());
 
       const leadId = `${batchId}_lead_${i}`;
+      const cleanEmail = row.email ? String(row.email).trim() : '';
+      const cleanPhone = row.phone ? String(row.phone).trim() : '';
       const lead: LeadAccount = {
         id: leadId,
         tenantId: input.tenantId,
@@ -173,8 +178,8 @@ export async function processImportBatch(db: DbAdapter, input: ImportRequestInpu
         importBatchId: batchId,
         accountName,
         commercialIdOrDomain: commercialId,
-        email: row.email ? String(row.email).trim() : undefined,
-        phone: row.phone ? String(row.phone).trim() : undefined,
+        ...(cleanEmail ? { email: cleanEmail } : {}),
+        ...(cleanPhone ? { phone: cleanPhone } : {}),
         requestedNights: Math.trunc(nights),
         requestedRooms: Math.trunc(rooms),
         proposedRateMinor: rateMinor,
@@ -408,6 +413,14 @@ export async function ingestSignedWebhook(
   const now = new Date().toISOString();
   const leadId = `lead_wh_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
   const domain = String(params.body.commercialIdOrDomain || params.body.email || `wh-${params.nonce}.client`).slice(0, 140);
+  const cleanEmail = typeof params.body.email === 'string' ? params.body.email.trim().slice(0, 140) : '';
+  const cleanPhone = typeof params.body.phone === 'string' ? params.body.phone.trim().slice(0, 40) : '';
+  let proposedRateMinor: number;
+  try {
+    proposedRateMinor = parseMajorStringToMinor(String(params.body.proposedRate || '6800.00'));
+  } catch {
+    throw new ApiError(400, 'INVALID_MONETARY_VALUE', 'Webhook proposedRate must be a valid monetary number');
+  }
   const lead: LeadAccount = {
     id: leadId,
     tenantId: params.tenantId,
@@ -416,11 +429,11 @@ export async function ingestSignedWebhook(
     source: `WEBHOOK_${params.source.toUpperCase()}`,
     accountName: String(params.body.accountName || 'Inbound Webhook Lead').slice(0, 140),
     commercialIdOrDomain: domain,
-    email: typeof params.body.email === 'string' ? params.body.email.slice(0, 140) : undefined,
-    phone: typeof params.body.phone === 'string' ? params.body.phone.slice(0, 40) : undefined,
+    ...(cleanEmail ? { email: cleanEmail } : {}),
+    ...(cleanPhone ? { phone: cleanPhone } : {}),
     requestedNights: Math.max(1, Math.trunc(Number(params.body.requestedNights || 3))),
     requestedRooms: Math.max(1, Math.trunc(Number(params.body.requestedRooms || 5))),
-    proposedRateMinor: parseMajorStringToMinor(String(params.body.proposedRate || '6800.00')),
+    proposedRateMinor,
     currency: (['EGP', 'USD', 'EUR'].includes(String(params.body.currency)) ? params.body.currency : 'EGP') as CurrencyCode,
     dedupeStatus: 'UNIQUE',
     slaDueAt: new Date(Date.now() + 4 * 3600_000).toISOString(),

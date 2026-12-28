@@ -47,12 +47,12 @@ export function generateTotpCode(secretBase32: string, timeMs = Date.now(), step
   counterBuf.writeBigUInt64BE(BigInt(counter), 0);
   const key = decodeBase32(secretBase32);
   const hmac = crypto.createHmac('sha1', key).update(counterBuf).digest();
-  const offset = hmac[hmac.length - 1] & 0x0f;
+  const offset = (hmac[hmac.length - 1] ?? 0) & 0x0f;
   const binCode =
-    ((hmac[offset] & 0x7f) << 24) |
-    ((hmac[offset + 1] & 0xff) << 16) |
-    ((hmac[offset + 2] & 0xff) << 8) |
-    (hmac[offset + 3] & 0xff);
+    (((hmac[offset] ?? 0) & 0x7f) << 24) |
+    (((hmac[offset + 1] ?? 0) & 0xff) << 16) |
+    (((hmac[offset + 2] ?? 0) & 0xff) << 8) |
+    ((hmac[offset + 3] ?? 0) & 0xff);
   return String(binCode % 1_000_000).padStart(6, '0');
 }
 

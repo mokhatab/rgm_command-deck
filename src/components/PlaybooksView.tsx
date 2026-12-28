@@ -47,8 +47,9 @@ export function PlaybooksView({
   const [sweepMsg, setSweepMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    if (properties.length > 0 && !properties.some((p) => p.id === selectedPropId)) {
-      setSelectedPropId(properties[0].id);
+    const first = properties[0];
+    if (first && !properties.some((p) => p.id === selectedPropId)) {
+      setSelectedPropId(first.id);
     }
   }, [properties, selectedPropId]);
 

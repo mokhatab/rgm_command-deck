@@ -88,8 +88,9 @@ export function IngestionWebhooksView({
   } | null>(null);
 
   useEffect(() => {
-    if (properties.length > 0 && !properties.some((p) => p.id === propertyId)) {
-      setPropertyId(properties[0].id);
+    const first = properties[0];
+    if (first && !properties.some((p) => p.id === propertyId)) {
+      setPropertyId(first.id);
     }
   }, [properties, propertyId]);
 

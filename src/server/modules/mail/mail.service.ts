@@ -2,6 +2,13 @@ import crypto from 'node:crypto';
 import net from 'node:net';
 import tls from 'node:tls';
 import nodemailer from 'nodemailer';
+import {
+  DEFAULT_OFFICIAL_DOMAIN,
+  LEGACY_DEFAULT_DOMAINS,
+  LEGACY_DEFAULT_MAIL_HOSTS,
+  LEGACY_DEFAULT_SENDER_EMAILS,
+  resolveDefaultMailSettings,
+} from '../../../shared/domainDefaults';
 import { isOfficialEmailForDomain } from '../../../shared/rolePackages';
 import type {
   MailNotificationEventType,
@@ -49,10 +56,6 @@ export interface MailTransportDeps {
   ) => Promise<{ messageId: string }>;
   verifyAndCheckImap?: (cfg: ImapAuthInput) => Promise<{ totalMessages: number; unseenMessages: number }>;
 }
-
-const DEFAULT_OFFICIAL_DOMAIN = 'retalviewgroup.com';
-const DEFAULT_SENDER_EMAIL = 'rgm@retalviewgroup.com';
-const DEFAULT_MAIL_HOST = 'mail.retalviewgroup.com';
 
 function buildNodemailerTransport(cfg: SmtpAuthInput, methodOverride?: 'PLAIN' | 'LOGIN') {
   const effectiveSecure = cfg.port === 587 ? false : cfg.port === 465 ? true : cfg.secure;
@@ -214,20 +217,20 @@ async function defaultVerifyAndCheckImap(
 }
 
 export function buildDefaultMailSyncConfig(tenant: Tenant, now = new Date().toISOString()): MailSyncConfigPublic {
-  const domain = tenant.officialDomain?.trim().toLowerCase() || DEFAULT_OFFICIAL_DOMAIN;
+  const settings = resolveDefaultMailSettings(tenant.officialDomain);
   return {
     id: tenant.id,
     tenantId: tenant.id,
-    officialDomain: domain,
-    senderEmail: domain === DEFAULT_OFFICIAL_DOMAIN ? DEFAULT_SENDER_EMAIL : `rgm@${domain}`,
+    officialDomain: settings.officialDomain,
+    senderEmail: settings.senderEmail,
     senderName: tenant.nameEn || 'RGM Command Deck',
-    smtpHost: domain === DEFAULT_OFFICIAL_DOMAIN ? DEFAULT_MAIL_HOST : `mail.${domain}`,
-    smtpPort: 465,
-    smtpSecure: true,
-    imapHost: domain === DEFAULT_OFFICIAL_DOMAIN ? DEFAULT_MAIL_HOST : `mail.${domain}`,
-    imapPort: 993,
-    imapSecure: true,
-    authUsername: domain === DEFAULT_OFFICIAL_DOMAIN ? DEFAULT_SENDER_EMAIL : `rgm@${domain}`,
+    smtpHost: settings.smtpHost,
+    smtpPort: settings.smtpPort,
+    smtpSecure: settings.smtpSecure,
+    imapHost: settings.imapHost,
+    imapPort: settings.imapPort,
+    imapSecure: settings.imapSecure,
+    authUsername: settings.authUsername,
     hasSavedCredentials: false,
     authStatus: 'UNCONFIGURED',
     verifyImap: true,
@@ -250,6 +253,24 @@ export async function getOrInitMailSyncConfig(
   const cfgDoc = await db.collection<MailSyncConfigPublic>('mail_sync_configs').doc(tenant.id).get();
   if (cfgDoc.exists && cfgDoc.data()) {
     const cfg = cfgDoc.data()!;
+    if (
+      cfg.authStatus !== 'VERIFIED' &&
+      LEGACY_DEFAULT_DOMAINS.has(cfg.officialDomain) &&
+      (LEGACY_DEFAULT_MAIL_HOSTS.has(cfg.smtpHost) || LEGACY_DEFAULT_SENDER_EMAILS.has(cfg.senderEmail))
+    ) {
+      const upgradedSettings = resolveDefaultMailSettings(DEFAULT_OFFICIAL_DOMAIN);
+      const upgraded: MailSyncConfigPublic = {
+        ...cfg,
+        ...upgradedSettings,
+        authStatus: 'UNCONFIGURED',
+        lastError: '',
+        hasSavedCredentials: false,
+        verifyImap: cfg.verifyImap ?? true,
+        updatedAt: new Date().toISOString(),
+      };
+      await db.collection<MailSyncConfigPublic>('mail_sync_configs').doc(tenant.id).set(upgraded);
+      return upgraded;
+    }
     const secretDoc = await db.collection<MailSecretDoc>('mail_configs').doc(tenant.id).get();
     const envAvailable = Boolean(
       process.env.MAIL_PASSWORD && cfg.officialDomain === DEFAULT_OFFICIAL_DOMAIN

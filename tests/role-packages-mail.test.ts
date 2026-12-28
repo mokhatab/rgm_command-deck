@@ -431,6 +431,10 @@ describe('Super Admin Role Packages, Account Provisioning, Official Domain Auto-
       });
       expect(cfgRes.status).toBe(200);
       const cfg0 = cfgRes.json.config;
+      expect(cfg0.officialDomain).toBe('retalview-rgm.store');
+      expect(cfg0.senderEmail).toBe('khatab@retalview-rgm.store');
+      expect(cfg0.smtpHost).toBe('smtp.hostinger.com');
+      expect(cfg0.imapHost).toBe('imap.hostinger.com');
 
       const authFailRes = await reqJson(server2, 'POST', '/api/v1/mail-sync/authenticate', {
         token: 'token-rgm',
@@ -475,6 +479,100 @@ describe('Super Admin Role Packages, Account Provisioning, Official Domain Auto-
       expect(afterFailCfgRes.json.config.domainAutoJoinEnabled).toBe(true);
     } finally {
       server2.close();
+    }
+  });
+
+  it('auto-provisions khatab@retalview-rgm.store as Super Admin, migrates legacy retalviewgroup.com defaults, and rejects malformed webhook rates with 400', async () => {
+    const db3 = new MemoryDb();
+    const app3 = createApiApp({
+      db: db3,
+      verifyIdToken: async (token) => {
+        if (token === 'token-owner') {
+          return {
+            uid: 'uid-owner-gmail',
+            email: 'moh.khattab23@gmail.com',
+            name: 'Owner',
+            emailVerified: true,
+          };
+        }
+        if (token === 'token-khatab') {
+          return {
+            uid: 'uid-khatab-store',
+            email: 'khatab@retalview-rgm.store',
+            name: 'Khatab Admin',
+            emailVerified: true,
+          };
+        }
+        throw new Error('Bad token');
+      },
+    });
+    const server3 = app3.listen(0);
+    try {
+      // Seed a legacy tenant with old retalviewgroup.com defaults & stale AUTH_ERROR
+      const boot3 = await reqJson(server3, 'POST', '/api/v1/tenancy/bootstrap', {
+        token: 'token-owner',
+        body: {},
+      });
+      expect([200, 201]).toContain(boot3.status);
+      const tId = boot3.json.tenant.id as string;
+
+      // Simulate legacy unverified state in Firestore before upgrade
+      await db3.collection<Record<string, unknown>>('tenants').doc(tId).update({
+        officialDomain: 'retalviewgroup.com',
+      });
+      await db3.collection<Record<string, unknown>>('mail_sync_configs').doc(tId).update({
+        officialDomain: 'retalviewgroup.com',
+        senderEmail: 'rgm@retalviewgroup.com',
+        smtpHost: 'mail.retalviewgroup.com',
+        imapHost: 'mail.retalviewgroup.com',
+        authUsername: 'rgm@retalviewgroup.com',
+        authStatus: 'AUTH_ERROR',
+        lastError: '535 Incorrect authentication data',
+      });
+
+      // Loading workspace automatically upgrades legacy defaults to retalview-rgm.store + Hostinger + clears stale AUTH_ERROR
+      const ownerWs = await reqJson(server3, 'GET', '/api/v1/workspace', { token: 'token-owner' });
+      expect(ownerWs.status).toBe(200);
+      expect(ownerWs.json.tenant.officialDomain).toBe('retalview-rgm.store');
+      expect(ownerWs.json.mailSyncConfig.officialDomain).toBe('retalview-rgm.store');
+      expect(ownerWs.json.mailSyncConfig.senderEmail).toBe('khatab@retalview-rgm.store');
+      expect(ownerWs.json.mailSyncConfig.smtpHost).toBe('smtp.hostinger.com');
+      expect(ownerWs.json.mailSyncConfig.imapHost).toBe('imap.hostinger.com');
+      expect(ownerWs.json.mailSyncConfig.authStatus).toBe('UNCONFIGURED');
+      expect(ownerWs.json.mailSyncConfig.lastError).toBe('');
+
+      // Signing in as khatab@retalview-rgm.store activates full REGIONAL_GM Super Admin access
+      const khatabWs = await reqJson(server3, 'GET', '/api/v1/workspace', { token: 'token-khatab' });
+      expect(khatabWs.status).toBe(200);
+      expect(khatabWs.json.initialized).toBe(true);
+      expect(khatabWs.json.membership.email).toBe('khatab@retalview-rgm.store');
+      expect(khatabWs.json.membership.role).toBe('REGIONAL_GM');
+      expect(khatabWs.json.membership.status).toBe('ACTIVE');
+      expect(khatabWs.json.effectivePermissions.canManageMailAuth).toBe(true);
+      expect(khatabWs.json.effectivePermissions.canManageRolePackages).toBe(true);
+
+      // Malformed webhook monetary string returns 400 INVALID_MONETARY_VALUE instead of 500
+      const badWhPayload = { tenantId: tId, proposedRate: 'not-a-number' };
+      const signedBad = await reqJson(server3, 'POST', '/api/v1/webhooks/test-sign', {
+        token: 'token-khatab',
+        headers: { 'x-tenant-id': tId },
+        body: badWhPayload,
+      });
+      expect(signedBad.status).toBe(200);
+
+      const badWhRes = await reqJson(server3, 'POST', '/api/v1/webhooks/inbound/website_form', {
+        headers: {
+          'x-rgm-tenant-id': tId,
+          'x-rgm-timestamp': signedBad.json.timestamp,
+          'x-rgm-nonce': signedBad.json.nonce,
+          'x-rgm-signature': signedBad.json.signature,
+        },
+        body: badWhPayload,
+      });
+      expect(badWhRes.status).toBe(400);
+      expect(badWhRes.json.error).toBe('INVALID_MONETARY_VALUE');
+    } finally {
+      server3.close();
     }
   });
 });

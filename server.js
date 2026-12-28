@@ -52,6 +52,20 @@ async function main() {
     },
   });
 
+  const faviconSvgPath = path.join(__dirname, 'src', 'app', 'icon.svg');
+  const faviconBytes = fs.existsSync(faviconSvgPath)
+    ? fs.readFileSync(faviconSvgPath)
+    : Buffer.from(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#0f172a"/><path d="M18 44V20h12c6 0 9 3 9 8 0 4-2 6-5 7l6 9h-6l-6-8h-4v8H18z" fill="#e5c27b"/></svg>',
+        'utf8'
+      );
+
+  app.get('/favicon.ico', (_req, res) => {
+    res.setHeader('Content-Type', 'image/svg+xml');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.status(200).send(faviconBytes);
+  });
+
   app.all('*', (req, res) => {
     return handle(req, res);
   });

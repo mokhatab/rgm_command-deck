@@ -14,7 +14,6 @@ import type {
   Tenant,
 } from '../../../shared/types';
 import type { DbAdapter } from '../../core/dbTypes';
-import { ApiError } from '../../core/httpUtils';
 import { assertPackagePermission, hasPropertyAccess } from '../../core/permissions';
 import { appendAuditLog } from '../audit/audit.service';
 

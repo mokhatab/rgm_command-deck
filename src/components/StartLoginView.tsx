@@ -127,7 +127,7 @@ export function StartLoginView({
     },
   ];
 
-  const activeStage = steps[activeStep];
+  const activeStage = steps[activeStep] ?? steps[0]!;
 
   const roleOptions: Array<{ code: RoleCode; label: string; icon: typeof ShieldCheck }> = [
     { code: 'REGIONAL_GM', label: t.loginRoleRgm, icon: ShieldCheck },

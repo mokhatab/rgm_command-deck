@@ -15,6 +15,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { resolveDefaultMailSettings } from '@/shared/domainDefaults';
 import { getMessages } from '@/shared/i18n';
 import type {
   LocaleCode,
@@ -131,16 +132,27 @@ export function RolePackagesMailAdmin({
   });
 
   // Official Mail Auth & Domain Sync form state
-  const [officialDomain, setOfficialDomain] = useState(mailSyncConfig?.officialDomain || 'retalviewgroup.com');
-  const [senderEmail, setSenderEmail] = useState(mailSyncConfig?.senderEmail || 'rgm@retalviewgroup.com');
+  const initialMailDefaults = resolveDefaultMailSettings(mailSyncConfig?.officialDomain);
+  const [officialDomain, setOfficialDomain] = useState(
+    mailSyncConfig?.officialDomain || initialMailDefaults.officialDomain
+  );
+  const [senderEmail, setSenderEmail] = useState(
+    mailSyncConfig?.senderEmail || initialMailDefaults.senderEmail
+  );
   const [senderName, setSenderName] = useState(mailSyncConfig?.senderName || 'RGM Command Deck');
-  const [smtpHost, setSmtpHost] = useState(mailSyncConfig?.smtpHost || 'mail.retalviewgroup.com');
-  const [smtpPort, setSmtpPort] = useState(mailSyncConfig?.smtpPort || 465);
-  const [smtpSecure, setSmtpSecure] = useState(mailSyncConfig?.smtpSecure ?? true);
-  const [imapHost, setImapHost] = useState(mailSyncConfig?.imapHost || 'mail.retalviewgroup.com');
-  const [imapPort, setImapPort] = useState(mailSyncConfig?.imapPort || 993);
-  const [imapSecure, setImapSecure] = useState(mailSyncConfig?.imapSecure ?? true);
-  const [authUsername, setAuthUsername] = useState(mailSyncConfig?.authUsername || 'rgm@retalviewgroup.com');
+  const [smtpHost, setSmtpHost] = useState(mailSyncConfig?.smtpHost || initialMailDefaults.smtpHost);
+  const [smtpPort, setSmtpPort] = useState(mailSyncConfig?.smtpPort || initialMailDefaults.smtpPort);
+  const [smtpSecure, setSmtpSecure] = useState(
+    mailSyncConfig?.smtpSecure ?? initialMailDefaults.smtpSecure
+  );
+  const [imapHost, setImapHost] = useState(mailSyncConfig?.imapHost || initialMailDefaults.imapHost);
+  const [imapPort, setImapPort] = useState(mailSyncConfig?.imapPort || initialMailDefaults.imapPort);
+  const [imapSecure, setImapSecure] = useState(
+    mailSyncConfig?.imapSecure ?? initialMailDefaults.imapSecure
+  );
+  const [authUsername, setAuthUsername] = useState(
+    mailSyncConfig?.authUsername || initialMailDefaults.authUsername
+  );
   const [mailPassword, setMailPassword] = useState('');
   const [showMailPassword, setShowMailPassword] = useState(false);
   const [useEnvSecret, setUseEnvSecret] = useState(false);
@@ -164,8 +176,9 @@ export function RolePackagesMailAdmin({
   const [testRecipientEmail, setTestRecipientEmail] = useState('');
 
   useEffect(() => {
-    if (rolePackages.length > 0 && !rolePackages.some((p) => p.id === memberPkgId)) {
-      setMemberPkgId(rolePackages.find((p) => p.key === 'HOTEL_GM')?.id || rolePackages[0].id);
+    const fallbackPkg = rolePackages.find((p) => p.key === 'HOTEL_GM') || rolePackages[0];
+    if (fallbackPkg && !rolePackages.some((p) => p.id === memberPkgId)) {
+      setMemberPkgId(fallbackPkg.id);
     }
   }, [rolePackages, memberPkgId]);
 

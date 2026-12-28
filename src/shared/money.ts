@@ -129,7 +129,7 @@ export function parseMajorStringToMinor(raw: string | number): number {
   }
   const negative = str.startsWith('-');
   const unsigned = negative ? str.slice(1) : str;
-  const [wholePart, fracPart = ''] = unsigned.split('.');
+  const [wholePart = '0', fracPart = ''] = unsigned.split('.');
   const paddedFrac = (fracPart + '000').slice(0, 3);
   const cents = BigInt(paddedFrac.slice(0, 2));
   const thirdDigit = Number(paddedFrac[2]);

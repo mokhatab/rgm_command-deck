@@ -68,14 +68,20 @@ export function CommandCenterView({
     summaries.find((s) => s.property.id === selectedPropertyId) || summaries[0] || null;
   const activeProp = activeSummary?.property || PREVIEW_PROPERTY;
 
-  const propPipelines = useMemo(() => {
+  const propPipelines: [Pipeline, Pipeline, ...Pipeline[]] = useMemo(() => {
     const list = pipelines.filter((p) => p.propertyId === activeProp.id);
-    return list.length >= 2 ? list : list.length === 1 ? [list[0], list[0]] : PREVIEW_PIPELINES;
+    const first = list[0];
+    const second = list[1];
+    if (!first) return PREVIEW_PIPELINES;
+    if (!second) return [first, first];
+    return [first, second, ...list.slice(2)];
   }, [pipelines, activeProp.id]);
 
-  const propChannels = useMemo(() => {
+  const propChannels: [Channel, ...Channel[]] = useMemo(() => {
     const list = channels.filter((c) => c.propertyId === activeProp.id);
-    return list.length >= 1 ? list : PREVIEW_CHANNELS;
+    const first = list[0];
+    if (!first) return PREVIEW_CHANNELS;
+    return [first, ...list.slice(1)];
   }, [channels, activeProp.id]);
 
   const today = new Date().toISOString().slice(0, 10);
@@ -83,7 +89,7 @@ export function CommandCenterView({
   const in3Days = new Date(Date.now() + 3 * 86400_000).toISOString().slice(0, 10);
 
   const [proposedPipelineId, setProposedPipelineId] = useState(
-    propPipelines[1]?.id || propPipelines[0].id
+    propPipelines[1].id || propPipelines[0].id
   );
   const [competingPipelineId, setCompetingPipelineId] = useState(propPipelines[0].id);
   const [barMajor, setBarMajor] = useState('9500.00');
@@ -103,9 +109,10 @@ export function CommandCenterView({
   // Sync simulator baseline rates & pipeline dropdowns when active property changes
   useEffect(() => {
     const pList = pipelines.filter((p) => p.propertyId === activeProp.id);
-    const activeList = pList.length >= 2 ? pList : pList.length === 1 ? [pList[0], pList[0]] : PREVIEW_PIPELINES;
-    setProposedPipelineId(activeList[1]?.id || activeList[0].id);
-    setCompetingPipelineId(activeList[0].id);
+    const first = pList[0] ?? PREVIEW_PIPELINES[0];
+    const second = pList[1] ?? first;
+    setProposedPipelineId(second.id);
+    setCompetingPipelineId(first.id);
 
     const barStr = (activeProp.barDefaultMinor / 100).toFixed(2);
     const specialStr = ((activeProp.barDefaultMinor * 68) / 10000).toFixed(2);
@@ -116,10 +123,10 @@ export function CommandCenterView({
   }, [activeProp.id, activeProp.barDefaultMinor, activeProp.baseCurrency, pipelines]);
 
   const liveEval = useMemo(() => {
-    const pPip = propPipelines.find((p) => p.id === proposedPipelineId) || propPipelines[1] || propPipelines[0];
-    const cPip = propPipelines.find((p) => p.id === competingPipelineId) || propPipelines[0];
-    const pCh = propChannels.find((c) => c.id === pPip.channelId) || propChannels[0];
-    const cCh = propChannels.find((c) => c.id === cPip.channelId) || propChannels[0];
+    const pPip = propPipelines.find((p) => p.id === proposedPipelineId) ?? propPipelines[1];
+    const cPip = propPipelines.find((p) => p.id === competingPipelineId) ?? propPipelines[0];
+    const pCh = propChannels.find((c) => c.id === pPip.channelId) ?? propChannels[0];
+    const cCh = propChannels.find((c) => c.id === cPip.channelId) ?? propChannels[0];
 
     try {
       const barMinor = parseMajorStringToMinor(barMajor || '0');
@@ -190,8 +197,8 @@ export function CommandCenterView({
       await onRequireSignIn();
       return;
     }
-    const pPip = propPipelines.find((p) => p.id === proposedPipelineId) || propPipelines[0];
-    const cPip = propPipelines.find((p) => p.id === competingPipelineId) || propPipelines[0];
+    const pPip = propPipelines.find((p) => p.id === proposedPipelineId) ?? propPipelines[0];
+    const cPip = propPipelines.find((p) => p.id === competingPipelineId) ?? propPipelines[0];
     setBusy(true);
     try {
       await onEvaluateAndPersist({

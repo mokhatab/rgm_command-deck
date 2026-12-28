@@ -89,8 +89,9 @@ export function ConflictsRgmView({
   const [banner, setBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
-    if (channels.length > 0 && !channels.some((c) => c.id === channelId)) {
-      setChannelId(channels[0].id);
+    const first = channels[0];
+    if (first && !channels.some((c) => c.id === channelId)) {
+      setChannelId(first.id);
     }
   }, [channels, channelId]);
 
