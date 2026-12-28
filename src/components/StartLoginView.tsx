@@ -11,11 +11,14 @@ import {
   Pause,
   Play,
   ShieldCheck,
+  Sparkles,
   TrendingUp,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { getMessages } from '@/shared/i18n';
 import type { CurrencyCode, LocaleCode, RoleCode } from '@/shared/types';
+import { LoadingTimerBar } from './ui/LoadingTimerBar';
+import { ProMaxSurface } from './ui/ProMaxSurface';
 
 interface StartLoginViewProps {
   locale: LocaleCode;
@@ -71,19 +74,44 @@ export function StartLoginView({
   onSignIn,
 }: StartLoginViewProps) {
   const t = getMessages(locale);
+  const STEP_CYCLE_MS = 5200;
   const [activeStep, setActiveStep] = useState<0 | 1 | 2>(0);
   const [roleFocus, setRoleFocus] = useState<RoleCode>('REGIONAL_GM');
   const [motionPaused, setMotionPaused] = useState(false);
   const [stageHovered, setStageHovered] = useState(false);
+  const [cycleProgress, setCycleProgress] = useState(8);
+  const [remainingSeconds, setRemainingSeconds] = useState(5.2);
+  const elapsedCycleMsRef = useRef(0);
+
+  const handleSelectStep = (stepIndex: 0 | 1 | 2) => {
+    elapsedCycleMsRef.current = 0;
+    setActiveStep(stepIndex);
+    setCycleProgress(4);
+    setRemainingSeconds(STEP_CYCLE_MS / 1000);
+  };
 
   useEffect(() => {
-    if (motionPaused || stageHovered) return;
     if (typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      setCycleProgress(100);
+      setRemainingSeconds(0);
       return;
     }
+    if (motionPaused || stageHovered) {
+      return;
+    }
+
+    const tickMs = 100;
     const timer = window.setInterval(() => {
-      setActiveStep((prev) => ((prev + 1) % 3) as 0 | 1 | 2);
-    }, 5200);
+      elapsedCycleMsRef.current += tickMs;
+      if (elapsedCycleMsRef.current >= STEP_CYCLE_MS) {
+        elapsedCycleMsRef.current = 0;
+        setActiveStep((prev) => ((prev + 1) % 3) as 0 | 1 | 2);
+      }
+      const ratio = Math.min(1, elapsedCycleMsRef.current / STEP_CYCLE_MS);
+      setCycleProgress(Math.max(4, Math.round(ratio * 100)));
+      setRemainingSeconds(Math.max(0, (STEP_CYCLE_MS - elapsedCycleMsRef.current) / 1000));
+    }, tickMs);
+
     return () => window.clearInterval(timer);
   }, [motionPaused, stageHovered]);
 
@@ -141,7 +169,7 @@ export function StartLoginView({
   };
 
   return (
-    <div
+    <ProMaxSurface
       data-motion-paused={motionPaused || stageHovered ? 'true' : 'false'}
       className="min-h-dvh bg-[var(--bg-canvas)] text-[var(--ink-primary)]"
     >
@@ -196,12 +224,13 @@ export function StartLoginView({
             </div>
 
             {/* Interactive Animated Telemetry & 3-Step Gate Preview */}
-            <div
+            <ProMaxSurface
+              showRim
               onMouseEnter={() => setStageHovered(true)}
               onMouseLeave={() => setStageHovered(false)}
               onFocus={() => setStageHovered(true)}
               onBlur={() => setStageHovered(false)}
-              className="login-stagger-item rounded-2xl border border-[var(--border-ledger)] bg-[var(--bg-surface)] p-5 shadow-sm"
+              className="promax-card login-stagger-item rounded-2xl border border-[var(--border-ledger)] bg-[var(--bg-surface)] p-5 shadow-sm"
               style={{ '--stagger': 2 } as React.CSSProperties}
             >
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-ledger)] pb-3.5">
@@ -211,9 +240,15 @@ export function StartLoginView({
                   </span>
                   <div className="mt-0.5 text-sm font-bold text-[var(--ink-primary)]">{displayGroupName}</div>
                 </div>
-                <span className="rounded-md border border-[var(--border-ledger)] bg-[var(--bg-subtle)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)]">
-                  {t.loginPreviewProperties}
-                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="inline-flex items-center gap-1 rounded-md border border-[var(--accent-brass)]/30 bg-[var(--accent-brass-soft)] px-2 py-1 text-[11px] font-semibold text-[var(--accent-brass)]">
+                    <Sparkles className="h-3 w-3" aria-hidden="true" />
+                    {t.pointerGlowHint}
+                  </span>
+                  <span className="rounded-md border border-[var(--border-ledger)] bg-[var(--bg-subtle)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)]">
+                    {t.loginPreviewProperties}
+                  </span>
+                </div>
               </div>
 
               {/* Dynamic Currency KPI Bar */}
@@ -256,11 +291,18 @@ export function StartLoginView({
                     {activeStage.metricValue}
                   </span>
                 </div>
-                {/* Compositor-only transform: scaleX cycle indicator */}
-                <div className="mt-3 h-1 w-full overflow-hidden rounded-full bg-[var(--border-ledger)]">
-                  <div
-                    key={`meter-${activeStep}-${motionPaused || stageHovered}`}
-                    className="login-step-meter h-full w-full rounded-full bg-[var(--accent-brass)]"
+                <div className="mt-3 space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] font-medium text-[var(--ink-muted)]">
+                    <span>{t.stepCycleTimerLabel}</span>
+                    <span className="font-mono-num font-semibold text-[var(--accent-brass)]">
+                      {remainingSeconds.toFixed(1)}s
+                    </span>
+                  </div>
+                  <progress
+                    className="promax-progress promax-progress--compact"
+                    max={100}
+                    value={cycleProgress}
+                    aria-label={t.stepCycleTimerLabel}
                   />
                 </div>
               </div>
@@ -274,7 +316,7 @@ export function StartLoginView({
                       key={step.index}
                       type="button"
                       aria-current={selected ? 'step' : undefined}
-                      onClick={() => setActiveStep(step.index)}
+                      onClick={() => handleSelectStep(step.index)}
                       className={`login-interactive-card rounded-lg border px-3 py-2.5 text-start text-xs ${
                         selected
                           ? 'border-[var(--accent-brass)] bg-[var(--accent-brass-soft)] font-semibold text-[var(--ink-primary)] shadow-xs'
@@ -287,12 +329,15 @@ export function StartLoginView({
                   );
                 })}
               </div>
-            </div>
+            </ProMaxSurface>
           </section>
 
           {/* Right / End Interactive Start Login Form */}
           <section className="login-stagger-item lg:col-span-5" style={{ '--stagger': 3 } as React.CSSProperties}>
-            <div className="login-ambient-float overflow-hidden rounded-2xl border border-[var(--border-ledger)] bg-[var(--bg-surface)] shadow-md">
+            <ProMaxSurface
+              showRim
+              className="promax-card login-ambient-float overflow-hidden rounded-2xl border border-[var(--border-ledger)] bg-[var(--bg-surface)] shadow-md"
+            >
               <div className="h-1.5 w-full bg-[var(--accent-brass)]" />
               <form onSubmit={handleSubmit} className="space-y-5 p-6 sm:p-7">
                 <div>
@@ -461,21 +506,25 @@ export function StartLoginView({
                   </div>
                 ) : null}
 
+                {signingIn ? (
+                  <LoadingTimerBar locale={locale} forceActive forceLabel={t.stageVerifyingSession} compact />
+                ) : null}
+
                 <button
                   type="submit"
                   disabled={signingIn}
                   className="login-interactive-btn inline-flex w-full items-center justify-center gap-2.5 rounded-xl bg-[var(--ink-primary)] px-4 py-3 text-sm font-semibold text-white shadow-sm hover:opacity-95 disabled:opacity-60"
                 >
-                  <LogIn className="h-4 w-4 text-[#e5c27b]" />
+                  <LogIn className="h-4 w-4 text-[#e5c27b]" aria-hidden="true" />
                   <span>{signingIn ? t.loginSubmitting : t.signInGoogle}</span>
                 </button>
 
                 <div className="flex items-start gap-2 border-t border-[var(--border-ledger)] pt-3 text-[11px] leading-relaxed text-[var(--ink-muted)]">
-                  <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent-brass)]" />
+                  <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent-brass)]" aria-hidden="true" />
                   <span>{t.loginSecurityNote}</span>
                 </div>
               </form>
-            </div>
+            </ProMaxSurface>
           </section>
         </main>
 
@@ -484,6 +533,6 @@ export function StartLoginView({
           {t.formulaLabel}
         </footer>
       </div>
-    </div>
+    </ProMaxSurface>
   );
 }

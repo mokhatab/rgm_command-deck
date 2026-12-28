@@ -40,3 +40,4 @@
 /eslint.config.mjs
 /firestore.rules
 /firebase-blueprint.json
+/deploy/

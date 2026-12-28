@@ -324,3 +324,226 @@ textarea:focus-visible {
   }
 }
 
+
+/* ============================================================================
+   ProMax UI/UX: Interactive Light Pointer & Semantic Loading Timer Bar Process
+   ============================================================================ */
+
+@property --spot-inner {
+  syntax: "<length-percentage>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+@property --spot-outer {
+  syntax: "<length-percentage>";
+  inherits: true;
+  initial-value: 440px;
+}
+
+.promax-pointer-surface {
+  position: relative;
+  isolation: isolate;
+}
+
+.promax-pointer-halo {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  border-radius: inherit;
+  opacity: var(--ptr-active, 0);
+  transition: opacity 280ms var(--ease-spring-gentle, cubic-bezier(0.22, 1, 0.36, 1));
+  background: radial-gradient(
+    var(--spot-outer, 440px) circle at var(--ptr-x, 50%) var(--ptr-y, 50%),
+    rgba(180, 129, 39, 0.14) var(--spot-inner, 0px),
+    rgba(15, 110, 78, 0.05) 45%,
+    transparent 74%
+  );
+}
+
+.promax-pointer-surface--dark .promax-pointer-halo {
+  background: radial-gradient(
+    var(--spot-outer, 420px) circle at var(--ptr-x, 50%) var(--ptr-y, 50%),
+    rgba(229, 185, 99, 0.2) var(--spot-inner, 0px),
+    rgba(16, 185, 129, 0.09) 42%,
+    transparent 72%
+  );
+}
+
+.promax-pointer-rim {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  border-radius: inherit;
+  padding: 1px;
+  opacity: var(--ptr-active, 0);
+  transition: opacity 280ms var(--ease-spring-gentle, cubic-bezier(0.22, 1, 0.36, 1));
+  background: radial-gradient(
+    320px circle at var(--ptr-x, 50%) var(--ptr-y, 50%),
+    rgba(180, 129, 39, 0.42),
+    transparent 68%
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+
+.promax-pointer-content {
+  position: relative;
+  z-index: 2;
+}
+
+.promax-card {
+  position: relative;
+  transition:
+    transform 240ms var(--ease-spring-snappy, cubic-bezier(0.2, 0.9, 0.3, 1.05)),
+    box-shadow 240ms var(--ease-spring-gentle, cubic-bezier(0.22, 1, 0.36, 1)),
+    border-color 240ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .promax-card:hover {
+    transform: translate3d(0, -2px, 0);
+    box-shadow:
+      0 14px 32px -12px rgba(15, 23, 42, 0.14),
+      0 0 0 1px rgba(180, 129, 39, 0.22);
+  }
+}
+
+@media (hover: none), (prefers-reduced-motion: reduce) {
+  .promax-pointer-halo,
+  .promax-pointer-rim {
+    opacity: 0 !important;
+    transition: none !important;
+  }
+
+  .promax-card {
+    transition: none !important;
+  }
+
+  .promax-card:hover {
+    transform: none !important;
+  }
+}
+
+/* Native <progress> Loading Timer Bar (separate engine rules per web standards) */
+@keyframes promax-progress-slide {
+  from {
+    translate: -100%;
+  }
+  to {
+    translate: 100cqi;
+  }
+}
+
+progress.promax-progress {
+  display: block;
+  width: 100%;
+  height: 0.4375rem;
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0 solid transparent;
+  overflow: clip;
+  container-type: inline-size;
+  border-radius: 9999px;
+  background-color: var(--bg-subtle, #f1ede4);
+}
+
+progress.promax-progress--compact {
+  height: 0.3125rem;
+}
+
+progress.promax-progress--dark {
+  background-color: rgba(255, 255, 255, 0.14);
+}
+
+progress.promax-progress::-webkit-progress-bar {
+  background-color: var(--bg-subtle, #f1ede4);
+  border-radius: 9999px;
+}
+
+progress.promax-progress--dark::-webkit-progress-bar {
+  background-color: rgba(255, 255, 255, 0.14);
+}
+
+progress.promax-progress::-webkit-progress-value {
+  background: linear-gradient(90deg, #855814 0%, #b7791f 55%, #0f6e4e 100%);
+  border-radius: 9999px;
+  transition: inline-size 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+progress.promax-progress--dark::-webkit-progress-value {
+  background: linear-gradient(90deg, #e5b963 0%, #f3d58d 55%, #34d399 100%);
+}
+
+progress.promax-progress::-moz-progress-bar {
+  background: linear-gradient(90deg, #855814 0%, #b7791f 55%, #0f6e4e 100%);
+  border-radius: 9999px;
+  transition: inline-size 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+progress.promax-progress--dark::-moz-progress-bar {
+  background: linear-gradient(90deg, #e5b963 0%, #f3d58d 55%, #34d399 100%);
+}
+
+progress.promax-progress:indeterminate::-webkit-progress-bar {
+  background-color: var(--bg-subtle, #f1ede4);
+}
+
+progress.promax-progress--dark:indeterminate::-webkit-progress-bar {
+  background-color: rgba(255, 255, 255, 0.14);
+}
+
+progress.promax-progress:indeterminate::-webkit-progress-value {
+  inline-size: 38%;
+  margin-inline-end: auto;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, transparent, #855814 35%, #b7791f 65%, #0f6e4e);
+  animation: promax-progress-slide 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+progress.promax-progress--dark:indeterminate::-webkit-progress-value {
+  background: linear-gradient(90deg, transparent, #e5b963 35%, #f3d58d 65%, #34d399);
+}
+
+progress.promax-progress:indeterminate::-moz-progress-bar {
+  inline-size: 38%;
+  margin-inline-end: auto;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, transparent, #855814 35%, #b7791f 65%, #0f6e4e);
+  animation: promax-progress-slide 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+progress.promax-progress--dark:indeterminate::-moz-progress-bar {
+  background: linear-gradient(90deg, transparent, #e5b963 35%, #f3d58d 65%, #34d399);
+}
+
+progress.promax-progress:indeterminate:dir(rtl)::-webkit-progress-value {
+  animation-direction: reverse;
+}
+
+progress.promax-progress:indeterminate:dir(rtl)::-moz-progress-bar {
+  animation-direction: reverse;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  progress.promax-progress::-webkit-progress-value {
+    transition: none;
+  }
+
+  progress.promax-progress::-moz-progress-bar {
+    transition: none;
+  }
+
+  progress.promax-progress:indeterminate::-webkit-progress-value {
+    animation-duration: 10s;
+  }
+
+  progress.promax-progress:indeterminate::-moz-progress-bar {
+    animation-duration: 10s;
+  }
+}

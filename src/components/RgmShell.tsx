@@ -15,6 +15,8 @@ import { GovernanceAuditView } from './GovernanceAuditView';
 import { IngestionWebhooksView } from './IngestionWebhooksView';
 import { PlaybooksView } from './PlaybooksView';
 import { StartLoginView } from './StartLoginView';
+import { LoadingTimerBar } from './ui/LoadingTimerBar';
+import { ProMaxSurface } from './ui/ProMaxSurface';
 
 export function RgmShell() {
   const {
@@ -104,18 +106,26 @@ export function RgmShell() {
 
   if (!authReady) {
     return (
-      <div className="flex min-h-dvh items-center justify-center bg-[var(--bg-canvas)] px-4 text-[var(--ink-primary)]">
+      <ProMaxSurface className="flex min-h-dvh items-center justify-center bg-[var(--bg-canvas)] px-4 text-[var(--ink-primary)]">
         <div
           role="status"
-          className="flex flex-col items-center gap-3 rounded-2xl border border-[var(--border-ledger)] bg-[var(--bg-surface)] px-8 py-7 text-center shadow-sm"
+          className="promax-card flex w-full max-w-sm flex-col items-center gap-3 rounded-2xl border border-[var(--border-ledger)] bg-[var(--bg-surface)] px-8 py-7 text-center shadow-sm"
         >
           <span className="inline-flex h-11 w-11 items-center justify-center rounded-xl bg-[var(--ink-primary)] text-[#e5c27b]">
-            <Layers className="h-5 w-5" />
+            <Layers className="h-5 w-5" aria-hidden="true" />
           </span>
           <div className="text-sm font-bold text-[var(--ink-primary)]">{t.brandTitle}</div>
           <p className="text-xs text-[var(--ink-muted)]">{t.authCheckingSession}</p>
+          <LoadingTimerBar
+            locale={locale}
+            forceActive
+            forceLabel={t.stageVerifyingSession}
+            forcePercent={0}
+            compact
+            className="w-full text-start"
+          />
         </div>
-      </div>
+      </ProMaxSurface>
     );
   }
 
@@ -150,7 +160,7 @@ export function RgmShell() {
   const pendingCount = restrictionRequests.filter((r) => r.status === 'PENDING_RGM').length;
 
   return (
-    <div className="flex min-h-dvh flex-col bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
+    <ProMaxSurface className="flex min-h-dvh flex-col bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
       <a href="#main-content" className="skip-link">
         {t.skipToContent}
       </a>
@@ -171,6 +181,14 @@ export function RgmShell() {
         onSignIn={handleSignIn}
         onSignOut={() => signOutUser()}
       />
+
+      <div className="mx-auto w-full max-w-7xl px-4 pt-3 empty:hidden sm:px-6">
+        <LoadingTimerBar
+          locale={locale}
+          forceActive={loadingWorkspace || bootstrapping}
+          forceLabel={bootstrapping ? t.stageSyncingWorkspace : undefined}
+        />
+      </div>
 
       <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6">
         {workspaceError ? (
@@ -473,6 +491,6 @@ export function RgmShell() {
           )
         ) : null}
       </main>
-    </div>
+    </ProMaxSurface>
   );
 }
